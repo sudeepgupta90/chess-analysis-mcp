@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import platform
 import tarfile
 import zipfile
@@ -70,6 +71,18 @@ def test_looks_at_the_setting_then_the_path_then_the_download(tmp_path):
     assert find_stockfish(None) == on_path
     configured = program(tmp_path / "elsewhere" / "engine")
     assert find_stockfish(configured) == configured
+
+
+def test_on_windows_the_current_folder_is_not_searched(monkeypatch, tmp_path):
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", str(tmp_path / "bin")]))
+    program(tmp_path / "project" / "stockfish.exe")
+    monkeypatch.chdir(tmp_path / "project")
+    with pytest.raises(SetupError, match="was not found"):
+        find_stockfish(None)
+    on_path = program(tmp_path / "bin" / "stockfish.exe")
+    assert find_stockfish(None) == on_path
 
 
 @pytest.mark.parametrize("exists", [False, True])

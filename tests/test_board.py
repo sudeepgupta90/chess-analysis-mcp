@@ -52,6 +52,14 @@ def test_reads_both_notations(fen, text, uci):
         ("4k3/4r3/8/8/8/8/3N4/4K3 w - - 0 1", "Nb3", "White is in check and this does not stop it"),
         ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a8", "say what the pawn becomes, for example a8=Q"),
         ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8", "say what the pawn becomes, for example a8=Q"),
+        ("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "exd8", "say what the pawn becomes, for example exd8=Q"),
+        ("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7d8", "say what the pawn becomes, for example exd8=Q"),
+        # The move is legal, but not written like this.
+        (START, "e2e4q", "`e2e4q` is not written correctly. Write e4."),
+        (START, "e4=Q", "`e4=Q` is not written correctly. Write e4."),
+        (START, "b1c3n", "`b1c3n` is not written correctly. Write Nc3."),
+        ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "Kg1", "`Kg1` is not written correctly. Write O-O."),
+        ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "Kc1", "`Kc1` is not written correctly. Write O-O-O."),
         ("4k3/8/8/8/8/8/8/KN3N2 w - - 0 1", "Nd2", "`Nd2` could be more than one move. Write Nbd2 or Nfd2"),
         # The other side could play these too, but that is not the reason.
         ("4r1k1/5n2/8/8/4N3/8/8/4K3 w - - 0 1", "Nd6", "it would leave White's king in check"),

@@ -96,11 +96,12 @@ def _why_not(board: chess.Board, text: str) -> str:
         return f"is not legal: there is no piece on {chess.square_name(from_square)}"
 
     legal = [move for move in targets if board.is_legal(move)]
-    if any(move.promotion for move in legal):
-        square = chess.square_name(legal[0].to_square)
-        return f"is not complete: say what the pawn becomes, for example {square}=Q"
+    if queening := next((move for move in legal if move.promotion == chess.QUEEN), None):
+        return f"is not complete: say what the pawn becomes, for example {board.san(queening)}"
     if len(legal) > 1:
         return f"could be more than one move. Write {' or '.join(sorted(board.san(move) for move in legal))}"
+    if legal:  # such as e2e4q, or Kg1 for castling
+        return f"is not written correctly. Write {board.san(legal[0])}"
     if text in CASTLING or (piece == chess.KING and UCI.fullmatch(text) and _castles(text)):
         return f"is not legal: {_why_no_castling(board, text)}"
     if targets and board.is_check():
@@ -154,7 +155,6 @@ def _meaning(board: chess.Board, text: str) -> tuple[int | None, int | None, lis
         and match[2] in (None, chess.square_name(move.from_square)[0])
         and match[3] in (None, chess.square_name(move.from_square)[1])
         and (piece != chess.PAWN or match[2] or not board.is_capture(move))
-        and (not match[5] or bool(move.promotion))
     ]
     return None, piece, fits
 

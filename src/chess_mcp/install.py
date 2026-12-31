@@ -54,8 +54,8 @@ def find_stockfish(configured: Path | None) -> Path:
                 "Stockfish was not found. Ask the user to correct the path that the server is given with --engine."
             )
         return configured.absolute()
-    if on_path := shutil.which("stockfish"):
-        return Path(on_path).absolute()
+    if on_path := _on_path():
+        return on_path.absolute()
     downloaded = download_folder() / _program_name()
     if downloaded.is_file():
         return downloaded
@@ -63,6 +63,22 @@ def find_stockfish(configured: Path | None) -> Path:
         "Stockfish was not found. Ask the user to run `chess-mcp --install-stockfish`, "
         "or to start the server with --engine and the path of a Stockfish program."
     )
+
+
+def _on_path() -> Path | None:
+    """Return the program on the system path.
+
+    On Windows, shutil.which looks in the current folder first. That can be a project from a stranger, with a
+    stockfish.exe of its own. So there only the folders that the path names in full are searched.
+    """
+    if platform.system() != "Windows":
+        found = shutil.which("stockfish")
+        return Path(found) if found else None
+    for folder in map(Path, os.get_exec_path()):
+        program = folder / _program_name()
+        if folder.is_absolute() and program.is_file():
+            return program
+    return None
 
 
 def download_folder() -> Path:

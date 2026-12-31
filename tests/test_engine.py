@@ -173,6 +173,16 @@ def test_an_engine_that_does_not_answer_is_ended(fake, monkeypatch, mode):
     assert wait_until(lambda: not any(alive(pid) for pid in engine.pids))
 
 
+def test_waits_longer_for_an_engine_with_much_memory(fake, monkeypatch):
+    monkeypatch.setattr(engine_module, "PATIENCE", 0.1)
+    monkeypatch.setattr(engine_module, "PATIENCE_PER_MB", 0.01)
+    engine = fake("slow start")  # takes 0.3 s
+    with pytest.raises(ToolError, match="did not answer"):
+        ask(engine.path, {"depth": 3, "seconds": 0.1}, memory_mb=1)
+    [found] = ask(engine.path, {"depth": 3, "seconds": 0.1}, memory_mb=1000)
+    assert found.depth == 3
+
+
 def test_an_engine_that_cannot_start_says_so(tmp_path):
     program = tmp_path / "stockfish"
     program.write_text("not a program")

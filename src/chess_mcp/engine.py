@@ -10,7 +10,10 @@ import chess
 import chess.engine
 from mcp.server.mcpserver.exceptions import ToolError
 
-PATIENCE = 15  # seconds beyond the search itself, for starting, clearing the memory and stopping
+PATIENCE = 15  # seconds beyond the search itself, for starting and stopping
+# More seconds for each MB of memory. Stockfish clears it when it starts and again before a search, so this expects
+# at least 1 GB/s, which is slow for a computer with much memory.
+PATIENCE_PER_MB = 2 / 1000
 DEEPEST = 200  # for a search limited by time alone; Stockfish itself ends at 245
 
 logger = logging.getLogger(__name__)
@@ -67,6 +70,7 @@ class Engine:
     def __init__(self, find: Callable[[], Path], threads: int = 1, memory_mb: int = 64):
         self._find = find
         self._options = {"Threads": threads, "Hash": memory_mb}
+        self._memory_mb = memory_mb
         self._lock = asyncio.Lock()
         self._transport: asyncio.SubprocessTransport | None = None
         self._protocol: chess.engine.UciProtocol | None = None
@@ -74,7 +78,7 @@ class Engine:
 
     async def name(self) -> str:
         async with self._lock:
-            return await self._answer(self._start(), PATIENCE)
+            return await self._answer(self._start(), self._patience())
 
     async def search(
         self,
@@ -90,8 +94,11 @@ class Engine:
         search = Search(1 if only else min(lines, board.legal_moves.count()))
         async with self._lock:
             question = self._search(search, board, seconds, depth, only, one_thread)
-            await self._answer(question, seconds + PATIENCE)
+            await self._answer(question, seconds + self._patience())
         return search
+
+    def _patience(self) -> float:
+        return PATIENCE + PATIENCE_PER_MB * self._memory_mb
 
     async def _search(self, search, board, seconds, depth, only, one_thread) -> None:
         search.engine = await self._start()

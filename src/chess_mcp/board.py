@@ -214,6 +214,45 @@ def draw_claim(board: chess.Board) -> str | None:
     return None
 
 
+def contacts(board: chess.Board) -> list[dict]:
+    """List for each piece the enemy pieces that attack it and the pieces of its own side that guard it.
+
+    Only direct ones: a piece behind another on the same line does not count. Pinned pieces do, and are marked.
+    """
+    passing = {}  # pawns that can be taken en passant, which no piece attacks on their own square
+    for move in board.generate_legal_ep():
+        square = chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))
+        passing.setdefault(square, []).append(move.from_square)
+    found = []
+    for color in chess.COLORS:
+        for square in _ordered(board, color):
+            is_king = square == board.king(color)
+            found.append(
+                {
+                    "side": name(color),
+                    "piece": _full_name(board, square),
+                    "attacked_by": _names(board, [*board.attackers(not color, square), *passing.get(square, [])]),
+                    "guarded_by": [] if is_king else _names(board, board.attackers(color, square)),
+                    "pinned": board.is_pinned(color, square),
+                }
+            )
+    return found
+
+
+def _names(board: chess.Board, squares) -> list[str]:
+    squares = set(squares)
+    return [_full_name(board, s) for color in chess.COLORS for s in _ordered(board, color) if s in squares]
+
+
+def _full_name(board: chess.Board, square: chess.Square) -> str:
+    kind = board.piece_type_at(square)
+    return ("pawn " if kind == chess.PAWN else chess.piece_symbol(kind).upper()) + chess.square_name(square)
+
+
+def _ordered(board: chess.Board, color: chess.Color) -> list[chess.Square]:
+    return [square for kind in PIECES for square in board.pieces(kind, color)]
+
+
 def pieces(board: chess.Board, color: chess.Color) -> list[str]:
     """List the pieces as Kg1, Qd1, ... and the pawns by square alone."""
     return [

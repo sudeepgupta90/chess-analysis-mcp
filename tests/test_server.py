@@ -131,6 +131,33 @@ def test_play_moves_shows_the_board_without_an_engine(settings, engine):
     assert engine.pids == []
 
 
+def test_play_moves_says_what_attacks_and_guards_each_piece(settings):
+    fen = "4r1k1/8/8/8/3p4/4N3/2P5/4K3 w - - 0 1"
+    data, text = answer(settings, "play_moves", position=fen)
+    assert len(data["contacts"]) == 6
+    knight = {"side": "White", "piece": "Ne3", "attacked_by": ["Re8", "pawn d4"], "guarded_by": [], "pinned": True}
+    assert knight in data["contacts"]
+    assert "White's Ne3 is attacked by Re8, pawn d4 and guarded by nothing. It is pinned to its king." in text
+    assert "Not attacked and not guarded: Black's Re8, pawn d4." in text
+    assert "Ke1 is" not in text
+
+
+def test_the_contacts_are_those_after_the_moves(settings):
+    data, _ = answer(settings, "play_moves", position=START, moves=["e4", "d5"])
+    [pawn] = [contact for contact in data["contacts"] if contact["piece"] == "pawn d5"]
+    assert (pawn["attacked_by"], pawn["guarded_by"]) == (["pawn e4"], ["Qd8"])
+
+
+def test_the_model_is_told_to_look_attackers_up(settings):
+    async def run():
+        async with Client(create_server(settings)) as client:
+            return client.instructions, {t.name: t.description for t in (await client.list_tools()).tools}
+
+    instructions, tools = asyncio.run(run())
+    assert "attacks or guards" in instructions
+    assert "attacks and guards" in tools["play_moves"]
+
+
 def test_play_moves_stops_before_an_illegal_move(settings):
     data, text = answer(settings, "play_moves", position=START, moves=["e4", "e5", "Nf6", "d4"])
     assert data["moves"] == ["e4", "e5"]

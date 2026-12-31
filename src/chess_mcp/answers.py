@@ -5,7 +5,7 @@ from typing import Literal
 import chess
 from pydantic import BaseModel, Field
 
-from chess_mcp.board import draw_claim, ended, name, pieces
+from chess_mcp.board import contacts, draw_claim, ended, name, pieces
 from chess_mcp.engine import Search
 from chess_mcp.scores import describe
 
@@ -65,6 +65,14 @@ class IllegalMove(BaseModel):
     reason: str
 
 
+class Contact(BaseModel):
+    side: str
+    piece: str
+    attacked_by: list[str] = Field(description="Enemy pieces that attack it directly")
+    guarded_by: list[str] = Field(description="Pieces of its own side that guard it. Always empty for a king")
+    pinned: bool = Field(description="Whether it shields its king, and so may be unable to take back")
+
+
 class Board(Position):
     illegal_move: IllegalMove | None = Field(
         description="The first illegal move, or empty. The rest describes the board before it"
@@ -72,6 +80,7 @@ class Board(Position):
     fen: str
     white: list[str] = Field(description="White's pieces on their squares. Pawns are squares alone")
     black: list[str]
+    contacts: list[Contact] = Field(description="What attacks and guards each piece in this position")
     check: bool = Field(description="Whether the side to move is in check")
     moves: list[str] = Field(description="The moves played")
     moves_uci: list[str]
@@ -181,10 +190,31 @@ def board_text(board: chess.Board, answer: Board) -> str:
         f"White: {', '.join(answer.white)}",
         f"Black: {', '.join(answer.black)}",
         f"FEN: {answer.fen}",
+        *_contact_text(answer.contacts),
     ]
     if answer.game_over:
         text.append(_over_text(board))
     return "\n".join(text + _claim_text(answer))
+
+
+def _contact_text(found: list[Contact]) -> list[str]:
+    """Name only what matters: pieces that are attacked, and pieces that nothing guards."""
+    text = []
+    for contact in found:
+        if contact.attacked_by and not contact.piece.startswith("K"):
+            guards = ", ".join(contact.guarded_by) or "nothing"
+            pinned = " It is pinned to its king." if contact.pinned else ""
+            attackers = ", ".join(contact.attacked_by)
+            text.append(f"{contact.side}'s {contact.piece} is attacked by {attackers} and guarded by {guards}.{pinned}")
+    loose = []
+    for side in ("White", "Black"):
+        names = [
+            c.piece for c in found
+            if c.side == side and not c.attacked_by and not c.guarded_by and not c.piece.startswith("K")
+        ]
+        if names:
+            loose.append(f"{side}'s {', '.join(names)}")
+    return text + ([f"Not attacked and not guarded: {'; '.join(loose)}."] if loose else [])
 
 
 def board_fields(board: chess.Board) -> dict:
@@ -192,6 +222,7 @@ def board_fields(board: chess.Board) -> dict:
         "fen": board.fen(),
         "white": pieces(board, chess.WHITE),
         "black": pieces(board, chess.BLACK),
+        "contacts": contacts(board),
         "check": board.is_check(),
     }
 

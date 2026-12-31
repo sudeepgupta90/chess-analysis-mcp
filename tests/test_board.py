@@ -2,7 +2,7 @@ import chess
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from chess_mcp.board import draw_claim, ended, pieces, read_move, read_position
+from chess_mcp.board import contacts, draw_claim, ended, pieces, read_move, read_position
 
 START = "startpos"
 QUEENS = "QQQQQQQQ/QQQQQQQ1/8/8/8/8/8/K6k w - - 0 1"
@@ -146,3 +146,42 @@ def test_lists_pieces_on_their_squares():
     board = position("4k3/pp6/8/8/8/8/P7/R3K2R w KQ - 0 1")
     assert pieces(board, chess.WHITE) == ["Ke1", "Ra1", "Rh1", "a2"]
     assert pieces(board, chess.BLACK) == ["Ke8", "a7", "b7"]
+
+
+def contact(fen, side, piece):
+    [found] = [c for c in contacts(position(fen)) if (c["side"], c["piece"]) == (side, piece)]
+    return found["attacked_by"], found["guarded_by"], found["pinned"]
+
+
+def test_what_attacks_and_guards_a_piece():
+    fen = "4k3/8/2p1p3/3n4/8/2N5/8/3RK3 w - - 0 1"
+    assert contact(fen, "Black", "Nd5") == (["Rd1", "Nc3"], ["pawn c6", "pawn e6"], False)
+    assert contact(fen, "White", "Nc3") == (["Nd5"], [], False)
+    assert contact(fen, "White", "Rd1") == ([], ["Ke1", "Nc3"], False)
+    assert contact(fen, "Black", "pawn c6") == ([], [], False)
+
+
+def test_every_piece_is_listed_once_and_nobody_guards_a_king():
+    listed = contacts(position(START))
+    assert len(listed) == len({(c["side"], c["piece"]) for c in listed}) == 32
+    assert contact(START, "White", "Ke1") == ([], [], False)
+
+
+def test_the_king_in_check_is_attacked():
+    assert contact("4k3/8/8/8/8/8/8/K3R3 b - - 0 1", "Black", "Ke8") == (["Re1"], [], False)
+
+
+def test_a_piece_in_the_way_stops_an_attack():
+    assert contact("r3k3/8/8/p7/8/8/8/R3K3 w - - 0 1", "Black", "Ra8") == ([], [], False)
+
+
+def test_a_pinned_piece_is_marked_and_still_listed():
+    fen = "4r1k1/8/8/8/3p4/4N3/2P5/4K3 w - - 0 1"
+    assert contact(fen, "White", "Ne3") == (["Re8", "pawn d4"], [], True)
+    assert contact(fen, "White", "pawn c2") == ([], ["Ne3"], False)
+
+
+def test_a_pawn_that_can_be_taken_en_passant_is_attacked():
+    board = position("4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1", "d5")
+    [pawn] = [c for c in contacts(board) if c["piece"] == "pawn d5"]
+    assert pawn["attacked_by"] == ["pawn e5"]

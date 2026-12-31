@@ -32,7 +32,8 @@ CLEAR_LEAD = 10  # points of win chance by which a move must beat the next one t
 VERSION = version("chess-mcp")
 INSTRUCTIONS = (
     "Checked facts about chess positions, from Stockfish and the rules of chess. Use them instead of calculating "
-    "yourself, and check every line of your own with play_moves before you mention it. Not for games in progress."
+    "yourself, and check every line of your own with play_moves before you mention it. "
+    "Before you say what attacks or guards a piece, look it up with play_moves. Not for games in progress."
 )
 
 
@@ -164,7 +165,10 @@ def create_server(settings: Settings) -> MCPServer:
         return _answer(comparison, answers.comparison_text(board, comparison))
 
     def play_moves(position: PositionText, moves: Played = []) -> Annotated[CallToolResult, Board]:
-        """Play moves on a chess board and show the position. Says which move is illegal, and why. Uses no engine."""
+        """Play moves (or none) on a chess board and show the position, with what attacks and guards each piece.
+
+        Says which move is illegal, and why. Uses no engine.
+        """
         board = read_position(position, [])
         start, illegal = board.copy(), None
         for number, text in enumerate(moves, 1):

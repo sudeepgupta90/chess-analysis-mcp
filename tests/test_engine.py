@@ -5,8 +5,8 @@ import pytest
 from conftest import alive, wait_until
 from mcp.server.mcpserver.exceptions import ToolError
 
-from chess_mcp import engine as engine_module
-from chess_mcp.engine import Engine, Search, settled_at
+from chess_analysis_mcp import engine as engine_module
+from chess_analysis_mcp.engine import Engine, Search, settled_at
 
 BOARD = chess.Board()
 

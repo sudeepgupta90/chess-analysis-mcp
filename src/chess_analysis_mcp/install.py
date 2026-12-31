@@ -60,7 +60,7 @@ def find_stockfish(configured: Path | None) -> Path:
     if downloaded.is_file():
         return downloaded
     raise SetupError(
-        "Stockfish was not found. Ask the user to run `chess-mcp --install-stockfish`, "
+        "Stockfish was not found. Ask the user to run `chess-analysis-mcp --install-stockfish`, "
         "or to start the server with --engine and the path of a Stockfish program."
     )
 
@@ -90,7 +90,7 @@ def download_folder() -> Path:
         base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return base / "chess-mcp"
+    return base / "chess-analysis-mcp"
 
 
 def _program_name() -> str:
@@ -109,7 +109,7 @@ def install_stockfish() -> Path:
         # Work in a throwaway folder, so that an interrupted download never looks installed.
         with tempfile.TemporaryDirectory(dir=target.parent) as work:
             archive = Path(work) / name
-            request = Request(RELEASE + name, headers={"User-Agent": "chess-mcp"})
+            request = Request(RELEASE + name, headers={"User-Agent": "chess-analysis-mcp"})
             with urlopen(request, timeout=TIMEOUT_SECONDS) as response, archive.open("wb") as file:
                 shutil.copyfileobj(response, file)
             with archive.open("rb") as file:

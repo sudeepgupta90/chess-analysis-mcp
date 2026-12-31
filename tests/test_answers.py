@@ -1,6 +1,6 @@
 import pytest
 
-from chess_mcp.answers import ComparedMove, loss_text
+from chess_analysis_mcp.answers import ComparedMove, loss_text
 
 
 def move(centipawns=None, mate_in=None, win_percent=100.0, centipawn_loss=None, win_percent_loss=0.0):
@@ -11,6 +11,8 @@ def move(centipawns=None, mate_in=None, win_percent=100.0, centipawn_loss=None, 
         win_percent=win_percent,
         centipawn_loss=centipawn_loss,
         win_percent_loss=win_percent_loss,
+        after_move="",
+        after_reply=None,
         **rest,
     )
 

@@ -1,10 +1,11 @@
 """The tools that the server offers."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
+from inspect import getdoc
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -16,12 +17,12 @@ from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
-from chess_mcp import answers
-from chess_mcp.answers import Analysis, Board, ComparedMove, Comparison, Difficulty, EngineInfo, IllegalMove
-from chess_mcp.board import ended, read_move, read_position
-from chess_mcp.engine import Engine, settled_at
-from chess_mcp.install import find_stockfish
-from chess_mcp.scores import describe, win_percent
+from chess_analysis_mcp import answers
+from chess_analysis_mcp.answers import Analysis, Board, ComparedMove, Comparison, Difficulty, EngineInfo, IllegalMove
+from chess_analysis_mcp.board import ended, read_move, read_position
+from chess_analysis_mcp.engine import Engine, settled_at
+from chess_analysis_mcp.install import find_stockfish
+from chess_analysis_mcp.scores import describe, win_percent
 
 DEFAULT_DEPTH = 16
 MAX_LINES = 5
@@ -29,11 +30,12 @@ MAX_COMPARED = 5
 MAX_PLAYED = 1000  # half-moves; longer than any known game
 HARDNESS_DEPTH = 12  # beyond it, Stockfish rarely changes its mind about a clearly best move
 CLEAR_LEAD = 10  # points of win chance by which a move must beat the next one to be clearly best
-VERSION = version("chess-mcp")
+VERSION = version("chess-analysis-mcp")
 INSTRUCTIONS = (
     "Checked facts about chess positions, from Stockfish and the rules of chess. Use them instead of calculating "
     "yourself, and check every line of your own with play_moves before you mention it. "
-    "Before you say what attacks or guards a piece, look it up with play_moves. Not for games in progress."
+    "Before you say what attacks or guards a piece, look it up: in after_move and after_reply for a move and its "
+    "reply, with play_moves for any other position. Not for games in progress."
 )
 
 
@@ -45,11 +47,20 @@ def _no_yes_or_no(value: Any) -> Any:
 
 Number = BeforeValidator(_no_yes_or_no)
 MoveText = Annotated[str, Field(max_length=10)]
-PositionText = Annotated[str, Field(description="A FEN, or startpos", max_length=120)]
+PositionText = Annotated[
+    str,
+    Field(
+        description="The position to start from: `startpos`, or a full FEN with side to move, castling rights and "
+        "en passant square, such as `r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3`. "
+        "Copy a FEN, do not write it from memory. If you know the moves, use startpos and the moves instead",
+        max_length=120,
+    ),
+]
 Played = Annotated[
     list[MoveText],
     Field(
-        description="Moves played from the position, as Nf3 or g1f3. Repetition counts only with them",
+        description="Moves already played from `position`, of both sides in order, as Nf3 or g1f3. The question is "
+        "then about the board after them. Give them if you know them: a draw by repetition cannot be seen without them",
         max_length=MAX_PLAYED,
     ),
 ]
@@ -95,22 +106,61 @@ def create_server(settings: Settings) -> MCPServer:
     Depth = Annotated[
         int | None,
         Number,
-        Field(description=f"Search depth. {settings.default_depth} if no limit is given", ge=1, le=settings.max_depth),
+        Field(
+            description=f"Search depth in half-moves. Leave it out for the usual {settings.default_depth}. Deeper is "
+            "more reliable and slower. Scores from different depths should not be compared",
+            ge=1,
+            le=settings.max_depth,
+        ),
     ]
     Time = Annotated[
         int | None,
         Number,
-        Field(description="Search time instead of depth. Not repeatable", ge=1, le=settings.max_time_ms),
+        Field(
+            description="Search time in milliseconds, instead of depth. Asking again can give another answer, so "
+            "prefer depth",
+            ge=1,
+            le=settings.max_time_ms,
+        ),
     ]
-    Lines = Annotated[int, Number, Field(description="How many of the best lines", ge=1, le=MAX_LINES)]
+    Lines = Annotated[
+        int,
+        Number,
+        Field(
+            description="How many different first moves to show, best first. Use 2 or more to see whether there are "
+            "good alternatives",
+            ge=1,
+            le=MAX_LINES,
+        ),
+    ]
     Candidates = Annotated[
-        list[MoveText], Field(description="The moves to compare", min_length=1, max_length=MAX_COMPARED)
+        list[MoveText],
+        Field(
+            description="The moves to compare, as Nf3 or g1f3. Each is an alternative for the side to move, not one "
+            "after the other. The best move is added by itself",
+            min_length=1,
+            max_length=MAX_COMPARED,
+        ),
+    ]
+
+    Line = Annotated[
+        list[MoveText],
+        Field(
+            description="Moves to play from `position`, of both sides in order, as Nf3 or g1f3. Leave it out to see "
+            "the position itself",
+            max_length=MAX_PLAYED,
+        ),
     ]
 
     async def analyse(
         position: PositionText, played: Played = [], depth: Depth = None, time_ms: Time = None, lines: Lines = 1
     ) -> Annotated[CallToolResult, Analysis]:
-        """Find the best lines in a chess position, with scores. Give depth or time_ms, not both."""
+        """Find the best lines in a chess position, with scores. Give depth or time_ms, not both.
+
+        For the best move, the plan and who is better. To judge a certain move, use compare_moves.
+        A score is a judgement and not a count of material. A line is best play, not what happened in the game, and it
+        can stop in the middle of an exchange, so do not count material at its end.
+        """
         if depth and time_ms:
             raise ToolError("Give either depth or time_ms, not both.")
         board = read_position(position, played)
@@ -136,7 +186,12 @@ def create_server(settings: Settings) -> MCPServer:
     async def compare_moves(
         position: PositionText, moves: Candidates, played: Played = [], depth: Depth = None
     ) -> Annotated[CallToolResult, Comparison]:
-        """Compare moves in a chess position with each other and with the best move: score, loss and best reply."""
+        """Compare moves in a chess position with each other and with the best move: score, loss and best reply.
+
+        For how good or bad a move is, and why. Give the position before the move.
+        All scores are for the side that is choosing. Take what a move attacks or guards from `after_move` and
+        `after_reply`.
+        """
         board = read_position(position, played)
         fields = answers.position_fields(board)
         if fields["game_over"]:
@@ -164,10 +219,11 @@ def create_server(settings: Settings) -> MCPServer:
         )
         return _answer(comparison, answers.comparison_text(board, comparison))
 
-    def play_moves(position: PositionText, moves: Played = []) -> Annotated[CallToolResult, Board]:
+    def play_moves(position: PositionText, moves: Line = []) -> Annotated[CallToolResult, Board]:
         """Play moves (or none) on a chess board and show the position, with what attacks and guards each piece.
 
-        Says which move is illegal, and why. Uses no engine.
+        Says which move is illegal, and why. Uses no engine. Use it before you say anything about a position later in a
+        line: where a piece stands, what it attacks or guards, whether a file is open.
         """
         board = read_position(position, [])
         start, illegal = board.copy(), None
@@ -190,7 +246,10 @@ def create_server(settings: Settings) -> MCPServer:
         move: Annotated[MoveText, Field(description="The move to rate, as Nf3 or g1f3")],
         played: Played = [],
     ) -> Annotated[CallToolResult, Difficulty]:
-        """Say how hard a chess move is to find: the depth from which Stockfish keeps it as its best move."""
+        """Say how hard a chess move is to find: the depth from which Stockfish keeps it as its best move.
+
+        Only for how hard a move was to see. "not settled" does not mean that the move is bad: ask compare_moves.
+        """
         board = read_position(position, played)
         fields = answers.position_fields(board)
         if fields["game_over"]:
@@ -247,7 +306,7 @@ def create_server(settings: Settings) -> MCPServer:
         return _answer(info, answers.info_text(info))
 
     @asynccontextmanager
-    async def lifespan(_: MCPServer) -> AsyncIterator[None]:
+    async def lifespan(_: MCPServer) -> AsyncGenerator[None]:
         try:
             yield
         finally:
@@ -255,13 +314,18 @@ def create_server(settings: Settings) -> MCPServer:
 
     tools = [_tool(function) for function in (analyse, compare_moves, play_moves, how_hard, engine_info)]
     return MCPServer(
-        "chess-mcp", version=VERSION, instructions=INSTRUCTIONS, tools=tools, lifespan=lifespan, log_level="WARNING"
+        "chess-analysis-mcp",
+        version=VERSION,
+        instructions=INSTRUCTIONS,
+        tools=tools,
+        lifespan=lifespan,
+        log_level="WARNING",
     )
 
 
 def _tool(function) -> Tool:
     hints = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
-    tool = StrictTool.from_function(function, annotations=hints)
+    tool = StrictTool.from_function(function, description=getdoc(function), annotations=hints)
     tool.parameters["additionalProperties"] = False
     return tool
 
@@ -322,6 +386,7 @@ def _compared(board: chess.Board, move: chess.Move, found: dict, best: ComparedM
         best_reply=after.san(reply) if reply else None,
         best_reply_uci=reply.uci() if reply else None,
         depth=depth,
+        **answers.facts_fields(board, move, reply),
     )
     compared.loss = answers.loss_text(best or compared, compared)
     return compared

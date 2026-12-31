@@ -2,7 +2,7 @@ import chess
 import pytest
 from chess.engine import Cp, Mate
 
-from chess_mcp.scores import describe, win_percent
+from chess_analysis_mcp.scores import describe, win_percent
 
 
 @pytest.mark.parametrize(

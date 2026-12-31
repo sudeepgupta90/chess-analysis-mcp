@@ -1,9 +1,10 @@
 import asyncio
+from importlib.metadata import version
 
 import pytest
 from mcp.client.client import Client
 
-from chess_mcp.server import Settings, create_server
+from chess_analysis_mcp.server import Settings, create_server
 
 START = "startpos"
 MATED = ["f3", "e5", "g4", "Qh4"]
@@ -52,11 +53,19 @@ def test_offers_the_tools_as_read_only_with_schemas_and_without_dangerous_settin
         assert tool.output_schema["type"] == "object"
         assert tool.input_schema["additionalProperties"] is False
         assert all("description" in field for field in tool.input_schema["properties"].values())
+        for schema in [tool.output_schema, *tool.output_schema.get("$defs", {}).values()]:
+            for name, field in schema["properties"].items():
+                assert "description" in field, (tool.name, name)
+        assert "\n        " not in tool.description  # not the indentation of the source
     names = {name for tool in tools.values() for name in tool.input_schema["properties"]}
     assert names == {"position", "played", "moves", "move", "depth", "time_ms", "lines"}
 
 
 def test_analyse_answers_in_data_and_words(settings):
+    pawn = (
+        "pawn {} attacks nothing and guards nothing. It is attacked by nothing and guarded by nothing. "
+        "Attacked and not guarded now: nothing."
+    )
     data, text = answer(settings, "analyse", position=START, depth=3)
     assert data == {
         "side_to_move": "White",
@@ -72,6 +81,8 @@ def test_analyse_answers_in_data_and_words(settings):
                 "moves": ["c4", "c5"],
                 "moves_uci": ["c2c4", "c7c5"],
                 "depth": 3,
+                "after_move": pawn.format("c4"),
+                "after_reply": pawn.format("c5"),
             }
         ],
         "depth": 3,
@@ -80,7 +91,9 @@ def test_analyse_answers_in_data_and_words(settings):
     }
     assert text == (
         "White to move. Stockfish Fake, depth 3. Numbers are for White.\n"
-        "1. White is better by 0.3 pawns (+33 centipawns, 53.0% win chance): 1. c4 c5"
+        "1. White is better by 0.3 pawns (+33 centipawns, 53.0% win chance): 1. c4 c5\n"
+        f"   After c4: {pawn.format('c4')}\n"
+        f"   After the reply c5: {pawn.format('c5')}"
     )
 
 
@@ -158,6 +171,21 @@ def test_the_model_is_told_to_look_attackers_up(settings):
     assert "attacks and guards" in tools["play_moves"]
 
 
+def test_the_model_is_told_how_to_read_the_answers(settings):
+    """Models made these mistakes in real chats, or are likely to."""
+
+    async def run():
+        async with Client(create_server(settings)) as client:
+            return client.instructions, {t.name: t.description for t in (await client.list_tools()).tools}
+
+    instructions, tools = asyncio.run(run())
+    assert "after_move" in instructions
+    assert "not a count of material" in tools["analyse"] and "not what happened in the game" in tools["analyse"]
+    assert "position before the move" in tools["compare_moves"]
+    assert "does not mean that the move is bad" in tools["how_hard"]
+    assert sum(map(len, [instructions, *tools.values()])) < 2500  # all of it takes up room in every chat
+
+
 def test_play_moves_stops_before_an_illegal_move(settings):
     data, text = answer(settings, "play_moves", position=START, moves=["e4", "e5", "Nf6", "d4"])
     assert data["moves"] == ["e4", "e5"]
@@ -221,7 +249,7 @@ def test_engine_info(settings):
     data, text = answer(settings, "engine_info")
     assert data == {
         "engine": "Stockfish Fake",
-        "server_version": "1.0.0",
+        "server_version": version("chess-analysis-mcp"),
         "threads": 1,
         "memory_mb": 64,
         "default_depth": 16,
@@ -281,4 +309,15 @@ def test_without_stockfish_the_board_still_works(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert answer(Settings(), "play_moves", position=START, moves=["e4"])
-    assert "chess-mcp --install-stockfish" in refusal(Settings(), "analyse", position=START)
+    assert "chess-analysis-mcp --install-stockfish" in refusal(Settings(), "analyse", position=START)
+
+
+def test_the_answers_say_what_a_move_and_its_reply_change_on_the_board(settings):
+    data, text = answer(settings, "compare_moves", position=START, moves=["c4"], depth=3)
+    [move] = data["moves"]
+    assert move["after_move"].startswith("pawn c4 attacks nothing and guards nothing.")
+    assert move["best_reply"] == "c5" and move["after_reply"].startswith("pawn c5 attacks nothing")
+    assert move["after_move"] in text
+    data, text = answer(settings, "analyse", position=START, depth=3)
+    [line] = data["lines"]
+    assert " attacks " in line["after_move"] and line["after_move"] in text

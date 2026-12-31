@@ -8,8 +8,8 @@ from urllib.error import URLError
 
 import pytest
 
-from chess_mcp import install
-from chess_mcp.install import SetupError, download_folder, find_stockfish, install_stockfish
+from chess_analysis_mcp import install
+from chess_analysis_mcp.install import SetupError, download_folder, find_stockfish, install_stockfish
 
 BINARY = b"#!/bin/sh\necho fake engine\n"
 PROGRAM = "stockfish/stockfish-linux-x86-64-universal"
@@ -63,7 +63,7 @@ def program(path):
 
 
 def test_looks_at_the_setting_then_the_path_then_the_download(tmp_path):
-    with pytest.raises(SetupError, match="chess-mcp --install-stockfish"):
+    with pytest.raises(SetupError, match="chess-analysis-mcp --install-stockfish"):
         find_stockfish(None)
     downloaded = program(download_folder() / "stockfish")
     assert find_stockfish(None) == downloaded
@@ -118,7 +118,7 @@ def test_downloads_a_zip_on_windows(monkeypatch, tmp_path):
         archive.writestr("stockfish/stockfish-windows-x86-64-universal.exe", BINARY)
     serve(monkeypatch, buffer.getvalue())
     path = install_stockfish()
-    assert path == tmp_path / "local" / "chess-mcp" / "stockfish.exe"
+    assert path == tmp_path / "local" / "chess-analysis-mcp" / "stockfish.exe"
     assert path.read_bytes() == BINARY
 
 

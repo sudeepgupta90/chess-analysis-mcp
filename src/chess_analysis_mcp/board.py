@@ -239,6 +239,56 @@ def contacts(board: chess.Board) -> list[dict]:
     return found
 
 
+def move_facts(board: chess.Board, move: chess.Move) -> str:
+    """Say in words what a legal move changes on the board. Only direct attackers and guards count, as in contacts."""
+    after = board.copy()
+    after.push(move)
+    if end := ended(after):
+        return "Checkmate." if end == "checkmate" else f"Draw by {end}."
+
+    old = {contact["piece"]: contact for contact in contacts(board) if contact["side"] == name(board.turn)}
+    found = contacts(after)
+    pinned = {contact["piece"] for contact in found if contact["pinned"]}
+    square = move.to_square
+    if board.is_castling(move):  # the rook is what matters then
+        square = chess.square(5 if chess.square_file(square) == 6 else 3, chess.square_rank(square))
+    moved = _full_name(after, square)
+    [own] = [contact for contact in found if contact["piece"] == moved and contact["side"] == name(board.turn)]
+
+    def listed(names: list[str]) -> str:
+        return ", ".join(f"{n} (pinned)" if n in pinned else n for n in names) or "nothing"
+
+    attacks = [c["piece"] for c in found if moved in c["attacked_by"]]
+    guards = [c["piece"] for c in found if moved in c["guarded_by"]]
+    text = [
+        f"{moved} attacks {', '.join(attacks) or 'nothing'} and guards {', '.join(guards) or 'nothing'}.",
+        f"It is attacked by {listed(own['attacked_by'])} and guarded by {listed(own['guarded_by'])}.",
+    ]
+    before = {(attacker, contact["piece"]) for contact in contacts(board) for attacker in contact["attacked_by"]}
+    opened = [
+        f"{attacker} attacks {contact['piece']}"
+        for contact in found
+        for attacker in contact["attacked_by"]
+        if moved not in (attacker, contact["piece"]) and (attacker, contact["piece"]) not in before
+    ]
+    if opened:
+        text.append(f"The move opens a line: {', '.join(opened)}.")
+    left = [
+        contact["piece"]
+        for contact in found
+        if not contact["guarded_by"] and old.get(contact["piece"], {}).get("guarded_by") and contact["piece"] != moved
+    ]
+    if left:
+        text.append(f"No longer guarded: {', '.join(left)}.")
+    hanging = [
+        f"{contact['side']}'s {contact['piece']} (by {listed(contact['attacked_by'])})"
+        for contact in found
+        if contact["attacked_by"] and not contact["guarded_by"] and not contact["piece"].startswith("K")
+    ]
+    text.append(f"Attacked and not guarded now: {', '.join(hanging) or 'nothing'}.")
+    return " ".join(text)
+
+
 def _names(board: chess.Board, squares) -> list[str]:
     squares = set(squares)
     return [_full_name(board, s) for color in chess.COLORS for s in _ordered(board, color) if s in squares]

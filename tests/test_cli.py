@@ -13,10 +13,10 @@ from conftest import alive, wait_until
 from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 
-from chess_mcp import cli
-from chess_mcp.server import Settings
+from chess_analysis_mcp import cli
+from chess_analysis_mcp.server import Settings
 
-COMMAND = [sys.executable, "-m", "chess_mcp"]
+COMMAND = [sys.executable, "-m", "chess_analysis_mcp"]
 HELLO = {
     "jsonrpc": "2.0",
     "id": 0,

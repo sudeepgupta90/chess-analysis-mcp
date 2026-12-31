@@ -5,7 +5,7 @@ import math
 import chess
 from chess.engine import Score
 
-from chess_mcp.board import name
+from chess_analysis_mcp.board import name
 
 MAX_CENTIPAWNS = 1000  # beyond ten pawns, more makes no difference to the chance
 

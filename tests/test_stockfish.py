@@ -16,7 +16,7 @@ from mcp.client.client import Client
 from mcp.client.stdio import StdioServerParameters
 from test_cli import Raw, tool_call
 
-from chess_mcp.server import Settings, create_server
+from chess_analysis_mcp.server import Settings, create_server
 
 pytestmark = pytest.mark.engine
 START = "startpos"
@@ -287,10 +287,15 @@ def busy(pid):
 def test_cancelling_a_crash_and_leaving_with_a_real_engine(stockfish):
     server = Raw(Program(stockfish), "--max-depth", "60")
     try:
+        # Start the engine first: that alone takes about half a second of processor time, which is not yet a search.
+        server.send(tool_call(0, "analyse", position=START, depth=5))
+        assert server.receive()["result"]["structuredContent"]["depth"] == 5
+        [engine] = children(server.process.pid)
+        started = busy(engine)
+
         # Cancelled: the engine stops working but stays.
         server.send(tool_call(1, "analyse", position=START, depth=60))
-        assert wait_until(lambda: children(server.process.pid) and busy(children(server.process.pid)[0]) > 50)
-        [engine] = children(server.process.pid)
+        assert wait_until(lambda: busy(engine) > started + 20)
         server.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
         server.send(tool_call(2, "analyse", position=START, depth=5))
         while (answer := server.receive())["id"] != 2:
@@ -333,7 +338,9 @@ def test_a_real_engine_ends_when_the_server_is_killed(stockfish):
 
 
 def test_a_client_session_with_a_real_engine(stockfish):
-    server = StdioServerParameters(command=sys.executable, args=["-m", "chess_mcp", "--engine", str(stockfish)])
+    server = StdioServerParameters(
+        command=sys.executable, args=["-m", "chess_analysis_mcp", "--engine", str(stockfish)]
+    )
 
     async def run():
         async with Client(server) as client:

@@ -1,8 +1,10 @@
+import random
+
 import chess
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from chess_mcp.board import contacts, draw_claim, ended, pieces, read_move, read_position
+from chess_analysis_mcp.board import contacts, draw_claim, ended, move_facts, pieces, read_move, read_position
 
 START = "startpos"
 QUEENS = "QQQQQQQQ/QQQQQQQ1/8/8/8/8/8/K6k w - - 0 1"
@@ -193,3 +195,65 @@ def test_a_pawn_that_can_be_taken_en_passant_is_attacked():
     board = position("4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1", "d5")
     [pawn] = [c for c in contacts(board) if c["piece"] == "pawn d5"]
     assert pawn["attacked_by"] == ["pawn e5"]
+
+
+@pytest.mark.parametrize(
+    "fen, moves, words",
+    [
+        # A bishop stands between the queen and the pawn, so the queen does not guard it.
+        (
+            "r1q2rk1/pp2bppp/2n1pn2/2NP4/3P1B2/3B1Q2/PP3PPP/R3R1K1 b - - 0 15",
+            ["exd5", "Qd1"],
+            "Qd1 attacks nothing and guards Ra1, Re1, Bd3. It is attacked by nothing and guarded by Ra1, Re1. "
+            "No longer guarded: Bf4. Attacked and not guarded now: White's pawn d4 (by Nc6).",
+        ),
+        # A discovered attack, and a pawn that cannot take because it is pinned.
+        (
+            "1r6/1p2kp2/pq2pn2/3p4/1b1N4/4Q3/P4PPP/2RR2K1 b - - 1 22",
+            ["Bd6", "Nf5+"],
+            "Nf5 attacks Ke7, Bd6 and guards Qe3. It is attacked by pawn e6 (pinned) and guarded by nothing. "
+            "The move opens a line: Qb6 attacks Qe3, Qe3 attacks Qb6, Rd1 attacks pawn d5. "
+            "Attacked and not guarded now: White's Nf5 (by pawn e6 (pinned)), Black's Qb6 (by Qe3).",
+        ),
+        # Castling is told from the rook.
+        (
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+            ["O-O-O"],
+            "Rd1 attacks nothing and guards Rh1. It is attacked by nothing and guarded by Kc1, Rh1. "
+            "Attacked and not guarded now: Black's Rh8 (by Rh1).",
+        ),
+        # En passant.
+        (
+            "4k3/8/8/8/4p3/8/3P4/4K3 w - - 0 1",
+            ["d4"],
+            "pawn d4 attacks nothing and guards nothing. It is attacked by pawn e4 and guarded by nothing. "
+            "Attacked and not guarded now: White's pawn d4 (by pawn e4).",
+        ),
+        ("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", ["Ra8"], "Checkmate."),
+        ("k7/8/1K6/8/8/8/8/2Q5 w - - 0 1", ["Qc7"], "Draw by stalemate."),
+    ],
+)
+def test_move_facts(fen, moves, words):
+    board = chess.Board(fen)
+    for move in moves[:-1]:
+        board.push_san(move)
+    last, before = board.parse_san(moves[-1]), board.fen()
+    assert move_facts(board, last) == words
+    assert board.fen() == before
+
+
+def test_move_facts_agree_with_the_position_after_the_move():
+    """Any legal move of random games, also castling, promotions and en passant."""
+    chance = random.Random(1)
+    for _ in range(15):
+        board = chess.Board()
+        while not board.is_game_over(claim_draw=False) and board.ply() < 120:
+            move = chance.choice(list(board.legal_moves))
+            words = move_facts(board, move)
+            board.push(move)
+            if ended(board):
+                break
+            for contact in contacts(board):
+                loose = contact["attacked_by"] and not contact["guarded_by"] and contact["piece"][0] != "K"
+                now = words.split("Attacked and not guarded now: ")[1]
+                assert bool(loose) == (f"{contact['side']}'s {contact['piece']} (" in now), (board.fen(), words)

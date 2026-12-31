@@ -5,114 +5,138 @@ from typing import Literal
 import chess
 from pydantic import BaseModel, Field
 
-from chess_mcp.board import contacts, draw_claim, ended, name, pieces
-from chess_mcp.engine import Search
-from chess_mcp.scores import describe
+from chess_analysis_mcp.board import contacts, draw_claim, ended, move_facts, name, pieces
+from chess_analysis_mcp.engine import Search
+from chess_analysis_mcp.scores import describe
 
 
 class Score(BaseModel):
     centipawns: int | None = Field(
-        description="Hundredths of a pawn, from the view of the side to move. Empty if there is a forced mate"
+        description="Score in hundredths of a pawn. Positive is good for the side to move, also for Black. "
+        "A judgement, not a count of material. Null if there is a forced mate"
     )
-    mate_in: int | None = Field(description="Moves to a forced mate. Negative if the side to move gets mated")
-    win_percent: float = Field(description="Estimated win chance of the side to move, 0 to 100")
-    verdict: str = Field(description="Who is better, in words")
+    mate_in: int | None = Field(description="Moves to a forced mate, or null. Negative if the side to move gets mated")
+    win_percent: float = Field(description="Estimated win chance of the side to move, 0 to 100. Not a promise")
+    verdict: str = Field(description="Who is better, in words and by colour. Better by pawns is a score, not material")
 
 
 class Line(Score):
-    moves: list[str] = Field(description="The line as people write it. It can stop in the middle of an exchange")
-    moves_uci: list[str]
-    depth: int
+    moves: list[str] = Field(
+        description="Best play for both sides, starting with the side to move. Not what happened in the game. "
+        "It can stop in the middle of an exchange"
+    )
+    moves_uci: list[str] = Field(description="The same line in engine form, as g1f3")
+    depth: int = Field(description="Depth of this line")
+    after_move: str = Field(
+        description="What the first move changes on the board, by the rules of chess. Quote this instead of working it "
+        "out. Only direct attackers and guards count. Attacked and not guarded does not always mean lost"
+    )
+    after_reply: str | None = Field(description="The same for the reply to it, or null without one")
 
 
 class Position(BaseModel):
-    side_to_move: str
-    game_over: str | None = Field(description="How the game ended, or empty")
-    draw_claim: str | None = Field(description="Why the players may claim a draw now, or empty")
+    side_to_move: str = Field(description="White or Black: whose move it is, after any moves that were given")
+    game_over: str | None = Field(description="How the game ended, or null if it goes on")
+    draw_claim: str | None = Field(description="Why a draw may be claimed now, or null")
 
 
 class Analysis(Position):
-    lines_requested: int
+    lines_requested: int = Field(description="There are fewer lines if fewer moves are legal")
     lines: list[Line] = Field(description="Best first")
     depth: int = Field(description="Depth really reached, 0 without a search")
     stopped_early: bool = Field(description="Whether the time limit ended the search")
-    engine: str | None = Field(description="Engine and version, or empty if none was needed")
+    engine: str | None = Field(description="Engine and version, or null if none was needed")
 
 
 class ComparedMove(Score):
-    move: str
-    move_uci: str
-    centipawn_loss: int | None = Field(description="Against the best move. Empty if either leads to a forced mate")
+    move: str = Field(description="The move that these scores are about")
+    move_uci: str = Field(description="The same move in engine form")
+    centipawn_loss: int | None = Field(
+        description="Centipawns lost against the best move. Null if either leads to a forced mate"
+    )
     win_percent_loss: float = Field(
         description="Win chance lost against the best move. In a decided game it can be 0 although the move is worse"
     )
     loss: str = Field(description="The loss in words, which also covers decided games")
-    best_reply: str | None = Field(description="Empty if the game is over, or the search too short to see one")
-    best_reply_uci: str | None
+    best_reply: str | None = Field(
+        description="The opponent's strongest answer. Null if the game is over, or the search too short to see one"
+    )
+    best_reply_uci: str | None = Field(description="The same reply in engine form")
     depth: int = Field(description="Depth really reached, 0 if the move ends the game")
+    after_move: str = Field(
+        description="What the move changes on the board, by the rules of chess. Quote this instead of working it "
+        "out. Only direct attackers and guards count. Attacked and not guarded does not always mean lost"
+    )
+    after_reply: str | None = Field(description="The same for the reply to it, or null without one")
 
 
 class Comparison(Position):
     best_move: ComparedMove | None = Field(description="The engine's own choice among all moves")
     moves: list[ComparedMove] = Field(description="The moves asked about, in the order asked")
     stopped_early: bool = Field(description="Whether a time limit ended a search")
-    engine: str | None = Field(description="Engine and version, or empty if none was needed")
+    engine: str | None = Field(description="Engine and version, or null if none was needed")
 
 
 class IllegalMove(BaseModel):
     number: int = Field(description="Its place in the list, from 1")
-    move: str
-    reason: str
+    move: str = Field(description="The move as it was given")
+    reason: str = Field(description="Why it cannot be played")
 
 
 class Contact(BaseModel):
-    side: str
-    piece: str
-    attacked_by: list[str] = Field(description="Enemy pieces that attack it directly")
+    side: str = Field(description="White or Black: whose piece it is")
+    piece: str = Field(description="The piece and its square, as Nf3 or pawn e4")
+    attacked_by: list[str] = Field(
+        description="Enemy pieces that attack it directly. This alone does not mean that it is lost"
+    )
     guarded_by: list[str] = Field(description="Pieces of its own side that guard it. Always empty for a king")
     pinned: bool = Field(description="Whether it shields its king, and so may be unable to take back")
 
 
 class Board(Position):
     illegal_move: IllegalMove | None = Field(
-        description="The first illegal move, or empty. The rest describes the board before it"
+        description="The first illegal move, or null. If set, all else describes the board before it"
     )
-    fen: str
-    white: list[str] = Field(description="White's pieces on their squares. Pawns are squares alone")
-    black: list[str]
+    fen: str = Field(
+        description="The position after the moves, to be used as `position` in other questions. "
+        "It does not hold earlier moves, so a repetition cannot be seen in it"
+    )
+    white: list[str] = Field(description="All of White's pieces with their squares. Pawns are squares alone")
+    black: list[str] = Field(description="All of Black's pieces, in the same way")
     contacts: list[Contact] = Field(description="What attacks and guards each piece in this position")
     check: bool = Field(description="Whether the side to move is in check")
-    moves: list[str] = Field(description="The moves played")
-    moves_uci: list[str]
+    moves: list[str] = Field(description="The moves played, without an illegal one")
+    moves_uci: list[str] = Field(description="The same moves in engine form")
 
 
 class Difficulty(Position):
-    move: str | None
-    move_uci: str | None
+    move: str | None = Field(description="The move that was rated")
+    move_uci: str | None = Field(description="The same move in engine form")
     result: Literal["settled", "not settled", "not rated"] | None = Field(
-        description="'not settled' if another move is best at the end, 'not rated' if no move is clearly best"
+        description="'settled' if the move stays the best, 'not settled' if another move is best at the end, "
+        "'not rated' if no move is clearly best"
     )
-    settled_at_depth: int | None = Field(description="First depth from which the move stays the best, if settled")
+    settled_at_depth: int | None = Field(description="First depth from which the move stays the best. Higher is harder")
     best_move: str | None = Field(description="The best move at the end of the search")
-    best_move_uci: str | None
+    best_move_uci: str | None = Field(description="The same move in engine form")
     lead: float | None = Field(
         description="Points of win chance between the best move and the next. "
-        "Empty if only one move is legal, or if no move is clearly the best one"
+        "Null if only one move is legal, or if two searches end with different best moves"
     )
-    explanation: str | None = Field(description="What the result means, or empty if the game is over")
+    explanation: str | None = Field(description="What the result means, in words. Null if the game is over")
     depth: int = Field(description="Depth of the search, 0 without one")
-    engine: str | None = Field(description="Engine and version, or empty if none was needed")
+    engine: str | None = Field(description="Engine and version, or null if none was needed")
 
 
 class EngineInfo(BaseModel):
-    engine: str
-    server_version: str
-    threads: int
-    memory_mb: int
-    default_depth: int
-    max_depth: int
-    max_time_ms: int
-    max_lines: int
+    engine: str = Field(description="Name and version of the chess engine")
+    server_version: str = Field(description="Version of this server, not of the engine")
+    threads: int = Field(description="Processor threads for a search")
+    memory_mb: int = Field(description="Memory for a search, in MB")
+    default_depth: int = Field(description="Depth of a search if none is given")
+    max_depth: int = Field(description="Highest depth a question may ask for")
+    max_time_ms: int = Field(description="Longest time for a question, in milliseconds")
+    max_lines: int = Field(description="Most lines that analyse can give")
     repeatable: bool = Field(
         description="Whether the same question by depth gets the same answer, unless the time runs out"
     )
@@ -127,12 +151,24 @@ def both_notations(board: chess.Board, moves: list[chess.Move]) -> dict:
     return {"moves": [board.san_and_push(move) for move in moves], "moves_uci": [move.uci() for move in moves]}
 
 
+def facts_fields(board: chess.Board, move: chess.Move, reply: chess.Move | None = None) -> dict:
+    after = board.copy()
+    after.push(move)
+    return {"after_move": move_facts(board, move), "after_reply": move_facts(after, reply) if reply else None}
+
+
+def _facts_text(move: str, reply: str | None, facts: Line | ComparedMove) -> list[str]:
+    text = [f"   After {move}: {facts.after_move}"]
+    return text + ([f"   After the reply {reply}: {facts.after_reply}"] if facts.after_reply else [])
+
+
 def lines_of(board: chess.Board, search: Search) -> list[Line]:
     return [
         Line(
             **describe(info["score"].relative, board.turn),
             **both_notations(board, info["pv"]),
             depth=info["depth"],
+            **facts_fields(board, *info["pv"][:2]),
         )
         for info in search.lines
     ]
@@ -148,6 +184,7 @@ def analysis_text(board: chess.Board, analysis: Analysis) -> str:
     for number, line in enumerate(analysis.lines, 1):
         moves = board.variation_san(chess.Move.from_uci(move) for move in line.moves_uci)
         text.append(f"{number}. {line.verdict} ({_numbers(line)}): {moves}")
+        text += _facts_text(line.moves[0], line.moves[1] if len(line.moves) > 1 else None, line)
     return "\n".join(text + _claim_text(analysis))
 
 
@@ -161,9 +198,12 @@ def comparison_text(board: chess.Board, comparison: Comparison) -> str:
     ]
     if comparison.stopped_early:
         text.append("A time limit ended a search, so the depths may differ.")
+    if best.move not in [move.move for move in comparison.moves]:
+        text += _facts_text(best.move, best.best_reply, best)
     for move in comparison.moves:
         reply = f" Best reply: {move.best_reply}." if move.best_reply else ""
         text.append(f"{move.move}: {move.verdict} ({_numbers(move)}, depth {move.depth}), {move.loss}.{reply}")
+        text += _facts_text(move.move, move.best_reply, move)
     return "\n".join(text + _claim_text(comparison))
 
 

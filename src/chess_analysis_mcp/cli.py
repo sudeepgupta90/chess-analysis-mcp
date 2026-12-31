@@ -8,8 +8,8 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from chess_mcp.install import install_stockfish
-from chess_mcp.server import Settings, create_server
+from chess_analysis_mcp.install import install_stockfish
+from chess_analysis_mcp.server import Settings, create_server
 
 
 def main(arguments: list[str] | None = None) -> None:
@@ -36,7 +36,7 @@ def main(arguments: list[str] | None = None) -> None:
 def _parser() -> argparse.ArgumentParser:
     usual = Settings()
     parser = argparse.ArgumentParser(
-        prog="chess-mcp",
+        prog="chess-analysis-mcp",
         description="An MCP server for chess positions, with Stockfish. It talks over standard input and output, "
         "so an MCP client should start it. Not for games in progress.",
     )

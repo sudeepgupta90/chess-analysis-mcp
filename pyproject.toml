@@ -3,19 +3,37 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "chess-mcp"
+name = "chess-analysis-mcp"
 version = "1.0.0"
 description = "An MCP server that answers questions about chess positions with Stockfish"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
+keywords = ["chess", "mcp", "model-context-protocol", "stockfish"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Games/Entertainment :: Board Games",
+]
 dependencies = ["mcp>=2.4,<3", "chess>=2.1,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
 
+[project.urls]
+Repository = "https://github.com/sudeepgupta90/chess-analysis-mcp"
+Issues = "https://github.com/sudeepgupta90/chess-analysis-mcp/issues"
+Changelog = "https://github.com/sudeepgupta90/chess-analysis-mcp/blob/main/CHANGELOG.md"
+
 [project.scripts]
-chess-mcp = "chess_mcp.cli:main"
+chess-analysis-mcp = "chess_analysis_mcp.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

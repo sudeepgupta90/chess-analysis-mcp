@@ -1,0 +1,197 @@
+"""Read positions and moves, and say in words what is wrong with them.
+
+Every error is a ToolError, whose text the model gets to read.
+"""
+
+import re
+
+import chess
+from mcp.server.mcpserver.exceptions import ToolError
+
+UCI = re.compile(r"[a-h][1-8][a-h][1-8][qrbn]?")
+CASTLING = {"O-O": True, "0-0": True, "O-O-O": False, "0-0-0": False}  # whether it is on the king's side
+MOST_HALFMOVES = 150  # without a capture or pawn move, because the game ends there
+MOST_MOVES = 9999
+PIECES = (chess.KING, chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT, chess.PAWN)
+PROBLEMS = {
+    chess.STATUS_EMPTY_BOARD: "there are no pieces on the board",
+    chess.STATUS_TOO_MANY_KINGS: "a side has more than one king",
+    chess.STATUS_PAWNS_ON_BACKRANK: "a pawn stands on the first or last rank",
+    # Such positions can also have more moves than Stockfish has room for.
+    chess.STATUS_TOO_MUCH_MATERIAL: "a side has more pieces than its missing pawns allow",
+    chess.STATUS_INVALID_CASTLING_RIGHTS: "the castling rights do not fit the places of the kings and rooks",
+    chess.STATUS_INVALID_EP_SQUARE: "no pawn can just have passed the en passant square",
+}
+
+
+def name(color: chess.Color) -> str:
+    return "White" if color else "Black"
+
+
+def read_position(position: str, moves: list[str]) -> chess.Board:
+    """Return the board after `moves`. It remembers them, because a repetition cannot be seen without them."""
+    try:
+        board = chess.Board() if position.strip() == "startpos" else chess.Board(position)
+    except ValueError as error:
+        raise ToolError(f"The position is not a FEN: {error}. Give a full FEN, or startpos.") from error
+    if problem := _problem(board):
+        raise ToolError(f"The position is not possible: {problem}. Check the FEN.")
+    for number, text in enumerate(moves, 1):
+        try:
+            board.push(read_move(board, text))
+        except ToolError as error:
+            raise ToolError(f"Move {number} of {len(moves)}: {error}") from error
+    return board
+
+
+def _problem(board: chess.Board) -> str | None:
+    status = board.status()
+    for flag, words in PROBLEMS.items():
+        if status & flag:
+            return words
+    for color in chess.COLORS:
+        if board.king(color) is None:
+            return f"{name(color)} has no king"
+    if status & chess.STATUS_OPPOSITE_CHECK:
+        return f"{name(not board.turn)} is in check although it is {name(board.turn)}'s move"
+    if status:
+        return "the king is attacked in a way that no move can lead to"
+    if board.halfmove_clock > MOST_HALFMOVES or board.fullmove_number > MOST_MOVES:
+        return f"its move numbers are above {MOST_HALFMOVES} and {MOST_MOVES}"
+    return None
+
+
+def read_move(board: chess.Board, text: str) -> chess.Move:
+    """Read a legal move written as Nf3 or g1f3."""
+    text = text.strip()
+    if move := _parse(board, text):
+        return move
+    raise ToolError(f"`{text}` {_why_not(board, text)}.")
+
+
+def _parse(board: chess.Board, text: str) -> chess.Move | None:
+    try:
+        move = board.parse_san(text)  # reads g1f3 as well
+    except ValueError:
+        return None
+    return move or None  # python-chess also reads "--", which passes the turn
+
+
+def _why_not(board: chess.Board, text: str) -> str:
+    us, them = name(board.turn), name(not board.turn)
+    if not any(board.legal_moves):
+        return f"is not legal: the game is over: {ended(board)}"
+    from_square, piece, targets = _meaning(board, text)
+    if piece is None and from_square is None:
+        return "is not a chess move. Write moves like Nf3, exd5, O-O, e8=Q or g1f3"
+
+    others = board.copy(stack=False)
+    others.turn = not board.turn
+    others.ep_square = None
+    if _parse(others, text) or (from_square is not None and board.color_at(from_square) == (not board.turn)):
+        return f"is not legal: it is {us}'s move, not {them}'s"
+    if piece is None:
+        return f"is not legal: there is no piece on {chess.square_name(from_square)}"
+
+    legal = [move for move in targets if board.is_legal(move)]
+    if any(move.promotion for move in legal):
+        square = chess.square_name(legal[0].to_square)
+        return f"is not complete: say what the pawn becomes, for example {square}=Q"
+    if len(legal) > 1:
+        return f"could be more than one move. Write {' or '.join(sorted(board.san(move) for move in legal))}"
+    if text in CASTLING or (piece == chess.KING and UCI.fullmatch(text) and _castles(text)):
+        return f"is not legal: {_why_no_castling(board, text)}"
+    if targets and board.is_check():
+        return f"is not legal: {us} is in check and this does not stop it"
+    if targets:
+        return f"is not legal: it would leave {us}'s king in check"
+
+    kind = chess.piece_name(piece)
+    if from_square is None:
+        why = f"no {us.lower()} {kind} can go to {_target(text)}"
+    else:
+        why = f"the {kind} on {chess.square_name(from_square)} cannot go to {text[2:4]}"
+    options = sorted(board.san(move) for move in board.legal_moves if board.piece_type_at(move.from_square) == piece)
+    return f"is not legal: {why}. " + (
+        f"Legal {kind} moves: {', '.join(options)}" if options else f"{us} has no legal {kind} moves"
+    )
+
+
+def _meaning(board: chess.Board, text: str) -> tuple[int | None, int | None, list[chess.Move]]:
+    """Return the square the move starts from and its piece, as far as the text says, and all moves that fit it.
+
+    The moves may leave the king in check.
+    """
+    if text in CASTLING:
+        return None, chess.KING, []
+    if UCI.fullmatch(text):
+        start = chess.parse_square(text[:2])
+        fits = [m for m in board.pseudo_legal_moves if m.uci()[:4] == text[:4]]
+        return start, board.piece_type_at(start), fits
+    match = chess.SAN_REGEX.match(text)
+    if not match:
+        return None, None, []
+    piece = chess.PIECE_SYMBOLS.index(match[1].lower()) if match[1] else chess.PAWN
+    fits = [
+        move
+        for move in board.pseudo_legal_moves
+        if board.piece_type_at(move.from_square) == piece
+        and chess.square_name(move.to_square) == match[4]
+        and match[2] in (None, chess.square_name(move.from_square)[0])
+        and match[3] in (None, chess.square_name(move.from_square)[1])
+        and (piece != chess.PAWN or match[2] or not board.is_capture(move))
+        and (not match[5] or bool(move.promotion))
+    ]
+    return None, piece, fits
+
+
+def _target(text: str) -> str:
+    return chess.SAN_REGEX.match(text)[4]
+
+
+def _castles(uci: str) -> bool:
+    return uci in ("e1g1", "e1c1", "e8g8", "e8c8")
+
+
+def _why_no_castling(board: chess.Board, text: str) -> str:
+    us = name(board.turn)
+    kingside = CASTLING[text] if text in CASTLING else text[2] == "g"
+    has_right = board.has_kingside_castling_rights if kingside else board.has_queenside_castling_rights
+    if not has_right(board.turn):
+        return f"{us} cannot castle there: the right to castle there is gone"
+    if board.is_check():
+        return f"{us} cannot castle there: {us} is in check"
+    return f"{us} cannot castle there: a piece is in the way, or the king would pass an attacked square"
+
+
+def ended(board: chess.Board) -> str | None:
+    """Say how the game ended, if it did without anyone having to claim it."""
+    if board.is_checkmate():
+        return "checkmate"
+    if board.is_stalemate():
+        return "stalemate"
+    if board.is_insufficient_material():
+        return "insufficient material"
+    if board.is_seventyfive_moves():
+        return "seventy-five-move rule"
+    if board.is_fivefold_repetition():
+        return "fivefold repetition"
+    return None
+
+
+def draw_claim(board: chess.Board) -> str | None:
+    """Say why the players may claim a draw in this position, if they may."""
+    if board.is_repetition(3):
+        return "threefold repetition"
+    if board.is_fifty_moves():
+        return "fifty-move rule"
+    return None
+
+
+def pieces(board: chess.Board, color: chess.Color) -> list[str]:
+    """List the pieces as Kg1, Qd1, ... and the pawns by square alone."""
+    return [
+        (chess.piece_symbol(kind).upper() if kind != chess.PAWN else "") + chess.square_name(square)
+        for kind in PIECES
+        for square in board.pieces(kind, color)
+    ]

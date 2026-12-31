@@ -1,0 +1,124 @@
+import chess
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from chess_mcp.board import draw_claim, ended, pieces, read_move, read_position
+
+START = "startpos"
+QUEENS = "QQQQQQQQ/QQQQQQQ1/8/8/8/8/8/K6k w - - 0 1"
+
+
+def position(fen, *moves):
+    return read_position(fen, list(moves))
+
+
+def test_reads_a_start_position_and_the_moves_played_from_it():
+    board = position(START, "e4", "e7e5", "Nf3")
+    assert board.fen() == "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    assert len(board.move_stack) == 3  # kept, because repetition cannot be seen without them
+
+
+@pytest.mark.parametrize(
+    "fen, text, uci",
+    [
+        (START, "Nf3", "g1f3"),
+        (START, "g1f3", "g1f3"),
+        (START, " e4 ", "e2e4"),
+        ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "O-O", "e1g1"),
+        ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "0-0", "e1g1"),
+        ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1", "e1g1"),
+        ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a8=N", "a7a8n"),
+        ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8q", "a7a8q"),
+        ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "exd6", "e5d6"),
+    ],
+)
+def test_reads_both_notations(fen, text, uci):
+    assert read_move(position(fen), text).uci() == uci
+
+
+@pytest.mark.parametrize(
+    "fen, text, reason",
+    [
+        (START, "Nf6", "`Nf6` is not legal: it is White's move"),
+        (START, "g8f6", "`g8f6` is not legal: it is White's move"),
+        (START, "Nf5", "no white knight can go to f5. Legal knight moves: Na3, Nc3, Nf3, Nh3"),
+        (START, "g1g3", "the knight on g1 cannot go to g3"),
+        (START, "e4e5", "there is no piece on e4"),
+        (START, "Rd4", "no white rook can go to d4. White has no legal rook moves"),
+        (START, "O-O", "White cannot castle there: a piece is in the way, or the king would pass an attacked square"),
+        ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "O-O", "the right to castle there is gone"),
+        ("4k3/8/8/8/8/8/4r3/4K2R w K - 0 1", "e1g1", "White is in check"),
+        ("4k3/4r3/8/8/8/8/4N3/4K3 w - - 0 1", "Nc3", "it would leave White's king in check"),
+        ("4k3/4r3/8/8/8/8/3N4/4K3 w - - 0 1", "Nb3", "White is in check and this does not stop it"),
+        ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a8", "say what the pawn becomes, for example a8=Q"),
+        ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8", "say what the pawn becomes, for example a8=Q"),
+        ("4k3/8/8/8/8/8/8/KN3N2 w - - 0 1", "Nd2", "`Nd2` could be more than one move. Write Nbd2 or Nfd2"),
+        (START, "castle", "`castle` is not a chess move. Write moves like Nf3, exd5, O-O, e8=Q or g1f3"),
+        (START, "", "is not a chess move"),
+        (START, "--", "is not a chess move"),
+        (START, "0000", "is not a chess move"),
+        (START, "e2e4\nquit", "is not a chess move"),
+        ("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", "Kg8", "the game is over: stalemate"),
+    ],
+)
+def test_says_why_a_move_is_illegal(fen, text, reason):
+    with pytest.raises(ToolError) as error:
+        read_move(position(fen), text)
+    assert reason in str(error.value)
+
+
+def test_names_the_illegal_move_among_those_played():
+    with pytest.raises(ToolError, match=r"^Move 3 of 3: `Nf6` is not legal"):
+        position(START, "e4", "e5", "Nf6")
+
+
+@pytest.mark.parametrize(
+    "fen, reason",
+    [
+        ("", "not a FEN"),
+        ("hello", "not a FEN"),
+        ("8/8/8/8/8/8/8/8 w - - 0 1", "no pieces"),
+        ("4k3/8/8/8/8/8/8/8 w - - 0 1", "White has no king"),
+        ("4k3/8/8/8/8/8/8/4K2K w - - 0 1", "more than one king"),
+        ("4k3/8/8/8/8/8/8/P3K3 w - - 0 1", "first or last rank"),
+        ("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", "Black is in check although it is White's move"),
+        ("4k3/8/8/8/8/8/8/4K3 w KQ - 0 1", "castling"),
+        ("4k3/8/8/8/8/8/8/4K3 w - e6 0 1", "en passant"),
+        ("4k3/8/8/8/8/8/8/4K3 w - - 0 99999999999999", "move numbers"),
+        ("4k3/8/8/8/8/8/8/4K3 w - - 9999999 1", "move numbers"),
+        ("4k3/8/8/8/8/8/8/4K3 w - - -5 1", "not a FEN"),
+        (QUEENS, "more pieces than its missing pawns allow"),
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\nquit", "not a FEN"),
+    ],
+)
+def test_says_what_is_wrong_with_a_position(fen, reason):
+    with pytest.raises(ToolError, match=reason):
+        position(fen)
+
+
+@pytest.mark.parametrize(
+    "fen, moves, result",
+    [
+        (START, ["f3", "e5", "g4", "Qh4"], "checkmate"),
+        ("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", [], "stalemate"),
+        ("4k3/8/8/8/8/8/8/3NK3 w - - 0 1", [], "insufficient material"),
+        ("4k3/8/8/8/8/8/8/R3K3 w - - 149 90", ["Ra2"], "seventy-five-move rule"),
+        (START, ["Nf3", "Nf6", "Ng1", "Ng8"] * 4, "fivefold repetition"),
+        (START, ["Nf3", "Nf6", "Ng1", "Ng8"] * 2, None),
+        (START, [], None),
+    ],
+)
+def test_knows_when_a_game_is_over(fen, moves, result):
+    assert ended(position(fen, *moves)) == result
+
+
+def test_knows_when_a_draw_can_be_claimed():
+    assert draw_claim(position(START, *["Nf3", "Nf6", "Ng1", "Ng8"] * 2)) == "threefold repetition"
+    assert draw_claim(position("4k3/8/8/8/8/8/8/R3K3 w - - 100 90")) == "fifty-move rule"
+    assert draw_claim(position(START)) is None
+
+
+def test_lists_pieces_on_their_squares():
+    board = position("4k3/pp6/8/8/8/8/P7/R3K2R w KQ - 0 1")
+    assert pieces(board, chess.WHITE) == ["Ke1", "Ra1", "Rh1", "a2"]
+    assert pieces(board, chess.BLACK) == ["Ke8", "a7", "b7"]

@@ -1,5 +1,7 @@
 """The data that each tool returns, and the same in words."""
 
+from typing import Literal
+
 import chess
 from pydantic import BaseModel, Field
 
@@ -70,6 +72,22 @@ class Board(Position):
     check: bool = Field(description="Whether the side to move is in check")
     moves: list[str] = Field(description="The moves played")
     moves_uci: list[str]
+
+
+class Difficulty(Position):
+    move: str | None
+    move_uci: str | None
+    result: Literal["settled", "not settled", "not rated"] | None = Field(
+        description="'not settled' if another move is best at the end, 'not rated' if no move is clearly best"
+    )
+    settled_at_depth: int | None = Field(description="First depth from which the move stays the best, if settled")
+    best_move: str | None = Field(description="The best move at the end of the search")
+    best_move_uci: str | None
+    lead: float | None = Field(
+        description="Points of win chance between the best move and the next. Empty if only one move is legal"
+    )
+    depth: int = Field(description="Depth of the search, 0 without one")
+    engine: str | None = Field(description="Engine and version, or empty if none was needed")
 
 
 class EngineInfo(BaseModel):
@@ -159,6 +177,26 @@ def board_fields(board: chess.Board) -> dict:
         "black": pieces(board, chess.BLACK),
         "check": board.is_check(),
     }
+
+
+def difficulty_text(board: chess.Board, difficulty: Difficulty) -> str:
+    if difficulty.game_over:
+        return _over_text(board)
+    move, searched = difficulty.move, f"searched to depth {difficulty.depth}"
+    if difficulty.result == "not rated":
+        text = (
+            f"How hard {move} is to find is not rated, because no move is clearly best: "
+            f"the best two are {difficulty.lead:.1f} points of win chance apart ({searched})."
+        )
+    elif difficulty.result == "not settled":
+        text = f"{difficulty.engine} does not settle on {move}: it ends with {difficulty.best_move} ({searched})."
+    else:
+        text = (
+            f"{difficulty.engine} keeps {move} as its best move from depth {difficulty.settled_at_depth} on "
+            f"({searched}). "
+            "A higher depth means a move that is harder to find. This rates the move, not a player."
+        )
+    return "\n".join([text] + _claim_text(difficulty))
 
 
 def info_text(info: EngineInfo) -> str:

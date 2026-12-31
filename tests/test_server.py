@@ -45,7 +45,7 @@ def test_offers_the_tools_as_read_only_with_schemas_and_without_dangerous_settin
             return (await client.list_tools()).tools
 
     tools = {tool.name: tool for tool in asyncio.run(run())}
-    assert set(tools) == {"analyse", "compare_moves", "play_moves", "engine_info"}
+    assert set(tools) == {"analyse", "compare_moves", "play_moves", "how_hard", "engine_info"}
     for tool in tools.values():
         assert tool.annotations.read_only_hint is True
         assert tool.annotations.open_world_hint is False
@@ -53,7 +53,7 @@ def test_offers_the_tools_as_read_only_with_schemas_and_without_dangerous_settin
         assert tool.input_schema["additionalProperties"] is False
         assert all("description" in field for field in tool.input_schema["properties"].values())
     names = {name for tool in tools.values() for name in tool.input_schema["properties"]}
-    assert names == {"position", "played", "moves", "depth", "time_ms", "lines"}
+    assert names == {"position", "played", "moves", "move", "depth", "time_ms", "lines"}
 
 
 def test_analyse_answers_in_data_and_words(settings):
@@ -147,6 +147,34 @@ def test_play_moves_reports_a_draw_that_can_be_claimed(settings):
     assert "A draw can be claimed: threefold repetition." in text
 
 
+def test_how_hard_always_uses_one_thread(engine):
+    async def run():
+        async with Client(create_server(Settings(engine=engine.path, threads=2))) as client:
+            await client.call_tool("how_hard", {"position": START, "move": "c4"})
+            await client.call_tool("analyse", {"position": START, "depth": 3})
+
+    asyncio.run(run())
+    threads, used = None, []
+    for line in engine.commands:
+        if line.startswith("setoption name Threads"):
+            threads = line.split()[-1]
+        if line.startswith("go"):
+            used.append((line, threads))
+    assert used == [("go depth 12", "1"), ("go depth 12", "1"), ("go depth 3", "2")]
+
+
+def test_how_hard_on_a_finished_game_needs_no_engine(settings, engine):
+    data, text = answer(settings, "how_hard", position=START, played=MATED, move="e4")
+    assert (data["game_over"], data["result"], data["engine"]) == ("checkmate", None, None)
+    assert text == "The game is over: checkmate, Black has won."
+    assert engine.pids == []
+
+
+def test_how_hard_gives_no_rating_from_an_unfinished_search(fake):
+    settings = Settings(engine=fake("endless").path, max_time_ms=200)
+    assert "before depth 12" in refusal(settings, "how_hard", position=START, move="e4")
+
+
 def test_engine_info(settings):
     data, text = answer(settings, "engine_info")
     assert data == {
@@ -189,6 +217,8 @@ def test_engine_info(settings):
         ("compare_moves", {"position": START, "moves": []}, "moves"),
         ("compare_moves", {"position": START, "moves": ["a3", "b3", "c3", "d3", "e3", "f3"]}, "moves"),
         ("compare_moves", {"position": START, "moves": ["e4", "Nf6"]}, "it is White's move"),
+        ("how_hard", {"position": START, "move": "Nf6"}, "it is White's move"),
+        ("how_hard", {"position": START}, "move: Field required"),
         ("play_moves", {"position": "nonsense", "moves": []}, "not a FEN"),
         ("no_such_tool", {}, "Unknown tool"),
     ],

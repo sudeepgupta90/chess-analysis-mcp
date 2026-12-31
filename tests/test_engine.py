@@ -6,7 +6,7 @@ from conftest import alive, wait_until
 from mcp.server.mcpserver.exceptions import ToolError
 
 from chess_mcp import engine as engine_module
-from chess_mcp.engine import Engine, Search
+from chess_mcp.engine import Engine, Search, settled_at
 
 BOARD = chess.Board()
 
@@ -49,6 +49,14 @@ def test_clears_the_memory_before_every_question(fake):
     ask(engine.path, {"depth": 3, "seconds": 5}, {"depth": 3, "seconds": 5})
     kept = [line for line in engine.commands if line == "ucinewgame" or line.startswith("go")]
     assert kept == ["ucinewgame", "go depth 3", "ucinewgame", "go depth 3"]
+
+
+def test_settled_is_the_first_depth_from_which_a_move_stays_the_best():
+    e4, d4 = chess.Move.from_uci("e2e4"), chess.Move.from_uci("d2d4")
+    assert settled_at({1: e4, 2: e4, 3: e4}, e4) == 1
+    assert settled_at({1: e4, 2: d4, 3: e4, 4: e4}, e4) == 3
+    assert settled_at({1: e4, 2: e4, 3: d4}, e4) is None
+    assert settled_at({1: e4, 2: e4, 3: d4}, d4) == 3
 
 
 def test_sends_only_the_settings_it_should(fake):

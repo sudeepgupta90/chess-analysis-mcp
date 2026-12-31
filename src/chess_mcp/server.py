@@ -17,16 +17,18 @@ from mcp_types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from chess_mcp import answers
-from chess_mcp.answers import Analysis, Board, ComparedMove, Comparison, EngineInfo, IllegalMove
+from chess_mcp.answers import Analysis, Board, ComparedMove, Comparison, Difficulty, EngineInfo, IllegalMove
 from chess_mcp.board import ended, read_move, read_position
-from chess_mcp.engine import Engine
+from chess_mcp.engine import Engine, settled_at
 from chess_mcp.install import find_stockfish
-from chess_mcp.scores import describe
+from chess_mcp.scores import describe, win_percent
 
 DEFAULT_DEPTH = 16
 MAX_LINES = 5
 MAX_COMPARED = 5
 MAX_PLAYED = 1000  # half-moves; longer than any known game
+HARDNESS_DEPTH = 12  # beyond it, Stockfish rarely changes its mind about a clearly best move
+CLEAR_LEAD = 10  # points of win chance by which a move must beat the next one to be clearly best
 VERSION = version("chess-mcp")
 INSTRUCTIONS = (
     "Checked facts about chess positions, from Stockfish and the rules of chess. Use them instead of calculating "
@@ -169,6 +171,49 @@ def create_server(settings: Settings) -> MCPServer:
         )
         return _answer(answer, answers.board_text(board, answer))
 
+    async def how_hard(
+        position: PositionText,
+        move: Annotated[MoveText, Field(description="The move to rate, as Nf3 or g1f3")],
+        played: Played = [],
+    ) -> Annotated[CallToolResult, Difficulty]:
+        """Say how hard a chess move is to find: the depth from which Stockfish keeps it as its best move."""
+        board = read_position(position, played)
+        fields = answers.position_fields(board)
+        if fields["game_over"]:
+            nothing = dict.fromkeys(set(Difficulty.model_fields) - set(fields)) | {"depth": 0}
+            difficulty = Difficulty(**fields, **nothing)
+            return _answer(difficulty, answers.difficulty_text(board, difficulty))
+
+        chosen = read_move(board, move)
+        ask = partial(engine.search, board, depth=HARDNESS_DEPTH, seconds=longest / 2, one_thread=True)
+        # Two searches, because looking for the second-best move as well would change how the first one goes.
+        searches = []
+        for lines in (1, 2):
+            searches.append(await ask(lines=lines))
+            if searches[-1].stopped_early:
+                raise ToolError(f"The time limit ended the search before depth {HARDNESS_DEPTH}. There is no rating.")
+        search, two_best = searches
+        settled = settled_at(search.best_moves, chosen)
+        lead = _lead(two_best.lines)
+        if lead is not None and lead < CLEAR_LEAD:
+            result, settled = "not rated", None
+        else:
+            result = "settled" if settled else "not settled"
+        best = search.lines[0]["pv"][0]
+        difficulty = Difficulty(
+            **fields,
+            move=board.san(chosen),
+            move_uci=chosen.uci(),
+            result=result,
+            settled_at_depth=settled,
+            best_move=board.san(best),
+            best_move_uci=best.uci(),
+            lead=None if lead is None else round(lead, 1),
+            depth=search.depth,
+            engine=search.engine,
+        )
+        return _answer(difficulty, answers.difficulty_text(board, difficulty))
+
     async def engine_info() -> Annotated[CallToolResult, EngineInfo]:
         """Name the chess engine and its version, and the limits and settings in use."""
         info = EngineInfo(
@@ -191,7 +236,7 @@ def create_server(settings: Settings) -> MCPServer:
         finally:
             await engine.close()
 
-    tools = [_tool(function) for function in (analyse, compare_moves, play_moves, engine_info)]
+    tools = [_tool(function) for function in (analyse, compare_moves, play_moves, how_hard, engine_info)]
     return MCPServer(
         "chess-mcp", version=VERSION, instructions=INSTRUCTIONS, tools=tools, lifespan=lifespan, log_level="WARNING"
     )
@@ -207,6 +252,20 @@ def _tool(function) -> Tool:
 def _answer(data: BaseModel, text: str) -> CallToolResult:
     content = [TextContent(type="text", text=text)]
     return CallToolResult(content=content, structured_content=data.model_dump(mode="json"))
+
+
+def _lead(lines: list) -> float | None:
+    """Return the points of win chance between the best two lines."""
+    if len(lines) < 2:
+        return None
+    first, second = (_exact_win_percent(info["score"].relative) for info in lines)
+    return first - second
+
+
+def _exact_win_percent(score: Score) -> float:
+    if score.is_mate():
+        return 100.0 if score.mate() > 0 else 0.0
+    return win_percent(score.score())
 
 
 def _ends_game(board: chess.Board, move: chess.Move) -> str | None:

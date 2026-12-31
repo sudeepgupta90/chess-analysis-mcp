@@ -1,9 +1,11 @@
 """Questions with known answers, put to a real Stockfish."""
 
 import asyncio
+import math
 import os
 import random
 import signal
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -164,6 +166,82 @@ def test_100_questions_in_two_orders_get_the_same_answers(stockfish):
         first = pool.submit(ask, stockfish, *questions)
         second = pool.submit(ask, stockfish, *(questions[i] for i in order))
     assert [first.result()[i] for i in order] == second.result()
+
+
+# Seeds of random positions in which one move is clearly best: first those that Stockfish 19 finds late, then early.
+HARD = [36, 62, 64, 96, 147, 185, 212, 226, 260, 272, 283, 351]
+HARD += [367, 368, 379, 403, 428, 442, 465, 572, 611, 624, 647, 758]
+EASY = [15, 19, 22, 25, 29, 33, 34, 46]
+UNCLEAR = [0, 1, 2, 3, 4, 5]
+
+
+def by_hand(stockfish, played):
+    """Ask a new Stockfish for the best move at each depth and the lead of the best move, without python-chess."""
+
+    def search(lines):
+        engine = subprocess.Popen([stockfish], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        engine.stdin.write(f"setoption name Hash value 64\nsetoption name MultiPV value {lines}\n")
+        engine.stdin.write(f"position startpos moves {' '.join(played)}\ngo depth 12\n")
+        engine.stdin.flush()
+        reports = []
+        while (words := engine.stdout.readline().split())[:1] != ["bestmove"]:
+            if "pv" in words and "lowerbound" not in words and "upperbound" not in words:
+                reports.append(words)
+        engine.communicate("quit\n")
+        return reports
+
+    def chance(words):
+        kind, value = words[words.index("score") + 1 :][:2]
+        if kind == "mate":
+            return 100 if int(value) > 0 else 0
+        return 100 / (1 + math.exp(-0.00368208 * max(-1000, min(1000, int(value)))))
+
+    best = {int(words[2]): words[words.index("pv") + 1] for words in search(1)}
+    last = {words[words.index("multipv") + 1]: chance(words) for words in search(2)}
+    return best, last["1"] - last["2"] if "2" in last else None
+
+
+def test_how_hard_agrees_with_an_independent_calculation(stockfish):
+    games = [random_positions(1, seed)[0] for seed in HARD + EASY + UNCLEAR]
+    with ThreadPoolExecutor(4) as pool:
+        measured = list(pool.map(lambda played: by_hand(stockfish, played), games))
+    questions, expected = [], []
+    for played, (best, lead) in zip(games, measured):
+        for move in {best[12], best[1]}:  # the best move, and perhaps one that only looked best
+            questions.append(("how_hard", {"position": START, "played": played, "move": move}))
+            wrong = [depth for depth in best if best[depth] != move]
+            if lead is not None and lead < 10:
+                expected.append(("not rated", None))
+            elif move != best[12]:
+                expected.append(("not settled", None))
+            else:
+                expected.append(("settled", max(wrong, default=0) + 1))
+    with ThreadPoolExecutor(4) as pool:
+        parts = pool.map(lambda start: ask(stockfish, *questions[start::4]), range(4))
+    found = [None] * len(questions)
+    for start, part in enumerate(parts):
+        found[start::4] = part
+    assert [(data["result"], data["settled_at_depth"]) for data in found] == expected
+    rated = [depth for result, depth in expected if result == "settled"]
+    assert len(rated) >= 20 and max(rated) > 4  # with another Stockfish they may differ a little
+    assert {result for result, _ in expected} == {"settled", "not settled", "not rated"}
+
+
+def test_the_only_legal_move_is_settled_from_the_start(stockfish):
+    [data] = ask(stockfish, ("how_hard", {"position": "7r/8/8/8/8/1k6/8/K7 w - - 0 1", "move": "Kb1"}))
+    assert (data["result"], data["settled_at_depth"], data["lead"]) == ("settled", 1, None)
+
+
+def test_how_hard_is_not_changed_by_a_deep_search_before_it(stockfish):
+    questions = []
+    for played in random_positions(8, seed=4):
+        move = next(iter(chess_after(played).legal_moves)).uci()
+        questions.append(("how_hard", {"position": START, "played": played, "move": move}))
+    deep = [("analyse", {**arguments, "depth": 14}) for _, arguments in questions]
+    for _, arguments in deep:
+        del arguments["move"]
+    mixed = [question for pair in zip(deep, questions) for question in pair]
+    assert ask(stockfish, *mixed)[1::2] == ask(stockfish, *questions)
 
 
 def chess_after(moves):

@@ -108,7 +108,7 @@ def test_a_real_client_session(fake):
 
     async def run():
         async with Client(server) as client:
-            assert len((await client.list_tools()).tools) == 4
+            assert len((await client.list_tools()).tools) == 5
             assert engine.pids == []  # nothing is started before the first question
             for _ in range(2):
                 found = await client.call_tool("analyse", {"position": "startpos", "depth": 3})
@@ -169,7 +169,7 @@ def test_a_client_that_gives_up_waiting_stops_the_search(fake):
     assert wait_until(lambda: not alive(engine.pids[0]))
 
 
-@pytest.mark.parametrize("mode", ["endless", "deaf"])
+@pytest.mark.parametrize("mode", ["endless", "stuck"])
 def test_no_engine_is_left_when_the_client_leaves_during_a_search(raw, mode):
     server, engine = raw(mode)
     server.send(tool_call(1, "analyse", position="startpos", depth=25))

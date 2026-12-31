@@ -51,6 +51,16 @@ class Search:
         }
 
 
+def settled_at(best_moves: dict[int, chess.Move], move: chess.Move) -> int | None:
+    """Return the first depth from which `move` stays the best, or None if it is not the best at the end."""
+    settled = None
+    for depth in sorted(best_moves, reverse=True):
+        if best_moves[depth] != move:
+            break
+        settled = depth
+    return settled
+
+
 class Engine:
     """Starts Stockfish at the first question, and again after a crash."""
 
@@ -74,14 +84,16 @@ class Engine:
         depth: int | None = None,
         lines: int = 1,
         only: chess.Move | None = None,
+        one_thread: bool = False,
     ) -> Search:
         """Search to `depth`, or for as long as `seconds` allows. With `only`, look at no other first move."""
         search = Search(1 if only else min(lines, board.legal_moves.count()))
         async with self._lock:
-            await self._answer(self._search(search, board, seconds, depth, only), seconds + PATIENCE)
+            question = self._search(search, board, seconds, depth, only, one_thread)
+            await self._answer(question, seconds + PATIENCE)
         return search
 
-    async def _search(self, search, board, seconds, depth, only) -> None:
+    async def _search(self, search, board, seconds, depth, only, one_thread) -> None:
         search.engine = await self._start()
         analysis = await self._protocol.analysis(
             board,
@@ -89,6 +101,7 @@ class Engine:
             multipv=search.expected,
             game=object(),  # python-chess clears the engine's memory only when this changes
             root_moves=[only] if only else None,
+            options={"Threads": 1} if one_thread else {},  # for this search only
         )
         with analysis:  # stops the search on the way out, also when cancelled
             try:

@@ -36,6 +36,8 @@ for line in sys.stdin:
         say("info depth 1 multipv 1 score cp 11 pv e2e4 e7e5", "info depth 2 multipv 1 score cp 22 pv d2d4 d7d5")
         if mode == "crash":
             os._exit(3)
+        if mode == "stuck":  # not even the end of its input ends it
+            time.sleep(60)
         if mode in ("endless", "deaf"):
             # What Stockfish may report of a depth it has not finished.
             say("info depth 3 multipv 1 score cp 900 lowerbound pv a2a4")

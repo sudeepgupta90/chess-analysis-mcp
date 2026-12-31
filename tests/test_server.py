@@ -175,6 +175,13 @@ def test_how_hard_gives_no_rating_from_an_unfinished_search(fake):
     assert "before depth 12" in refusal(settings, "how_hard", position=START, move="e4")
 
 
+@pytest.mark.parametrize("move", ["c4", "d4", "e4"])
+def test_how_hard_gives_no_rating_if_its_searches_disagree(fake, move):
+    data, text = answer(Settings(engine=fake("undecided").path), "how_hard", position=START, move=move)
+    assert (data["result"], data["settled_at_depth"], data["lead"]) == ("not rated", None, None)
+    assert "two searches ended with different best moves" in text
+
+
 def test_engine_info(settings):
     data, text = answer(settings, "engine_info")
     assert data == {
@@ -199,6 +206,8 @@ def test_engine_info(settings):
         ("analyse", {"position": START, "depth": 26}, "depth: Input should be less than or equal to 25"),
         ("analyse", {"position": START, "depth": 10**30}, "depth"),
         ("analyse", {"position": START, "depth": "deep"}, "depth"),
+        ("analyse", {"position": START, "depth": True}, "depth: Value error, a number is needed"),
+        ("analyse", {"position": START, "lines": True}, "lines: Value error, a number is needed"),
         ("analyse", {"position": START, "time_ms": 30001}, "time_ms"),
         ("analyse", {"position": START, "time_ms": -1}, "time_ms"),
         ("analyse", {"position": START, "depth": 5, "time_ms": 100}, "either depth or time_ms"),

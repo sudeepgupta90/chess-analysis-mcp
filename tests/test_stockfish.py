@@ -197,8 +197,10 @@ def by_hand(stockfish, played):
         return 100 / (1 + math.exp(-0.00368208 * max(-1000, min(1000, int(value)))))
 
     best = {int(words[2]): words[words.index("pv") + 1] for words in search(1)}
-    last = {words[words.index("multipv") + 1]: chance(words) for words in search(2)}
-    return best, last["1"] - last["2"] if "2" in last else None
+    last = {words[words.index("multipv") + 1]: words for words in search(2)}
+    lead = chance(last["1"]) - chance(last["2"]) if "2" in last else None
+    agreed = last["1"][last["1"].index("pv") + 1] == best[12]
+    return best, lead, agreed
 
 
 def test_how_hard_agrees_with_an_independent_calculation(stockfish):
@@ -206,11 +208,11 @@ def test_how_hard_agrees_with_an_independent_calculation(stockfish):
     with ThreadPoolExecutor(4) as pool:
         measured = list(pool.map(lambda played: by_hand(stockfish, played), games))
     questions, expected = [], []
-    for played, (best, lead) in zip(games, measured):
+    for played, (best, lead, agreed) in zip(games, measured):
         for move in {best[12], best[1]}:  # the best move, and perhaps one that only looked best
             questions.append(("how_hard", {"position": START, "played": played, "move": move}))
             wrong = [depth for depth in best if best[depth] != move]
-            if lead is not None and lead < 10:
+            if not agreed or (lead is not None and lead < 10):
                 expected.append(("not rated", None))
             elif move != best[12]:
                 expected.append(("not settled", None))
@@ -225,6 +227,19 @@ def test_how_hard_agrees_with_an_independent_calculation(stockfish):
     rated = [depth for result, depth in expected if result == "settled"]
     assert len(rated) >= 20 and max(rated) > 4  # with another Stockfish they may differ a little
     assert {result for result, _ in expected} == {"settled", "not settled", "not rated"}
+
+
+def test_a_blunder_is_never_rated_as_clearly_best(stockfish):
+    # Stockfish 19 at depth 12 has Ng1 as its best move, or Nxd4 if it looks for two moves. Ng1 loses a lot.
+    fen = "rnb2b1r/1p2pk1p/p3q1p1/2p1Pp2/3p1PnP/N5P1/PPPPN1R1/R1BQKB2 w Q - 6 15"
+    [data] = ask(stockfish, ("how_hard", {"position": fen, "move": "Ng1"}))
+    assert data["result"] != "settled"
+
+
+def test_a_worse_move_in_a_won_game_is_not_called_as_good(stockfish):
+    fen = "4k3/8/8/8/3q4/8/PPPQ1PPP/RNB1KBNR w KQ - 0 1"
+    [data] = ask(stockfish, ("compare_moves", {"position": fen, "moves": ["Nf3"], "depth": 12}))
+    assert data["moves"][0]["win_percent_loss"] == 0 and data["moves"][0]["centipawn_loss"] > 300
 
 
 def test_the_only_legal_move_is_settled_from_the_start(stockfish):

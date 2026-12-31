@@ -53,6 +53,15 @@ def test_reads_both_notations(fen, text, uci):
         ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a8", "say what the pawn becomes, for example a8=Q"),
         ("8/P6k/8/8/8/8/8/K7 w - - 0 1", "a7a8", "say what the pawn becomes, for example a8=Q"),
         ("4k3/8/8/8/8/8/8/KN3N2 w - - 0 1", "Nd2", "`Nd2` could be more than one move. Write Nbd2 or Nfd2"),
+        # The other side could play these too, but that is not the reason.
+        ("4r1k1/5n2/8/8/4N3/8/8/4K3 w - - 0 1", "Nd6", "it would leave White's king in check"),
+        ("4r1k1/5n2/8/8/8/8/8/N3K3 w - - 0 1", "Nb3", "White is in check and this does not stop it"),
+        ("rnbqk2r/ppppbppp/5n2/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR w KQkq - 0 1", "O-O", "a piece is in the way"),
+        ("4k3/8/8/3p4/2P5/8/8/4K3 w - - 0 1", "exd5", "pawn on the e-file can go to d5. Legal pawn moves: c5, cxd5"),
+        ("4k3/p7/8/8/8/5N2/8/4K3 w - - 0 1", "Nbd2", "no white knight on the b-file can go to d2"),
+        ("4k3/p7/8/8/8/5N2/8/4K3 w - - 0 1", "N1d2", "no white knight on rank 1 can go to d2"),
+        ("4k3/8/8/8/8/8/8/3NK3 w - - 0 1", "Nc3", "the game is over: insufficient material"),
+        ("4k3/8/8/8/8/8/4p3/R3K3 w - - 150 120", "Ra2", "the game is over: seventy-five-move rule"),
         (START, "castle", "`castle` is not a chess move. Write moves like Nf3, exd5, O-O, e8=Q or g1f3"),
         (START, "", "is not a chess move"),
         (START, "--", "is not a chess move"),
@@ -70,6 +79,21 @@ def test_says_why_a_move_is_illegal(fen, text, reason):
 def test_names_the_illegal_move_among_those_played():
     with pytest.raises(ToolError, match=r"^Move 3 of 3: `Nf6` is not legal"):
         position(START, "e4", "e5", "Nf6")
+
+
+def test_no_move_can_follow_an_automatic_draw():
+    with pytest.raises(ToolError, match="^Move 17 of 17: `e4` is not legal: the game is over: fivefold repetition"):
+        position(START, *["Nf3", "Nf6", "Ng1", "Ng8"] * 4, "e4")
+
+
+@pytest.mark.parametrize("fen", ["r3k2r/8/8/8/8/8/8/R3K2R", "4k3/8/8/8/8/8/8/R3K3 w", "4k3/8/8/8/8/8/8/R3K3 w -"])
+def test_guesses_no_missing_part_of_a_fen(fen):
+    with pytest.raises(ToolError, match="whose move it is, the castling rights and the en passant square"):
+        position(fen)
+
+
+def test_the_move_numbers_of_a_fen_may_be_missing():
+    assert position("4k3/8/8/8/8/8/8/R3K3 b - -").turn == chess.BLACK
 
 
 @pytest.mark.parametrize(

@@ -43,7 +43,9 @@ class ComparedMove(Score):
     move: str
     move_uci: str
     centipawn_loss: int | None = Field(description="Against the best move. Empty if either leads to a forced mate")
-    win_percent_loss: float = Field(description="Win chance lost against the best move")
+    win_percent_loss: float = Field(
+        description="Win chance lost against the best move. In a decided game it can be 0 although the move is worse"
+    )
     best_reply: str | None = Field(description="Empty if the game is over, or the search too short to see one")
     best_reply_uci: str | None
     depth: int = Field(description="Depth really reached, 0 if the move ends the game")
@@ -84,7 +86,8 @@ class Difficulty(Position):
     best_move: str | None = Field(description="The best move at the end of the search")
     best_move_uci: str | None
     lead: float | None = Field(
-        description="Points of win chance between the best move and the next. Empty if only one move is legal"
+        description="Points of win chance between the best move and the next. "
+        "Empty if only one move is legal, or if no move is clearly the best one"
     )
     depth: int = Field(description="Depth of the search, 0 without one")
     engine: str | None = Field(description="Engine and version, or empty if none was needed")
@@ -148,10 +151,23 @@ def comparison_text(board: chess.Board, comparison: Comparison) -> str:
     if comparison.stopped_early:
         text.append("A time limit ended a search, so the depths may differ.")
     for move in comparison.moves:
-        loss = f"loses {move.win_percent_loss:.1f} points of win chance" if move.win_percent_loss else "loses nothing"
         reply = f" Best reply: {move.best_reply}." if move.best_reply else ""
+        loss = loss_text(best, move)
         text.append(f"{move.move}: {move.verdict} ({_numbers(move)}, depth {move.depth}), {loss}.{reply}")
     return "\n".join(text + _claim_text(comparison))
+
+
+def loss_text(best: ComparedMove, move: ComparedMove) -> str:
+    """Say what a move loses. In a decided game the win chance alone would hide it."""
+    if move.win_percent_loss:
+        return f"loses {move.win_percent_loss:.1f} points of win chance"
+    if move.centipawn_loss:
+        return f"loses {move.centipawn_loss} centipawns, too little to change the win chance"
+    if best.mate_in is not None and move.mate_in is not None and move.mate_in > best.mate_in:
+        moves = move.mate_in - best.mate_in
+        count = f"{moves} move{'' if moves == 1 else 's'}"
+        return f"mates {count} later" if best.mate_in > 0 else f"gets mated {count} sooner"
+    return "loses nothing"
 
 
 def board_text(board: chess.Board, answer: Board) -> str:
@@ -183,7 +199,12 @@ def difficulty_text(board: chess.Board, difficulty: Difficulty) -> str:
     if difficulty.game_over:
         return _over_text(board)
     move, searched = difficulty.move, f"searched to depth {difficulty.depth}"
-    if difficulty.result == "not rated":
+    if difficulty.result == "not rated" and difficulty.lead is None:
+        text = (
+            f"How hard {move} is to find is not rated, because no move is clearly best: "
+            f"two searches ended with different best moves ({searched})."
+        )
+    elif difficulty.result == "not rated":
         text = (
             f"How hard {move} is to find is not rated, because no move is clearly best: "
             f"the best two are {difficulty.lead:.1f} points of win chance apart ({searched})."

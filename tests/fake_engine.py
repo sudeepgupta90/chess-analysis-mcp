@@ -17,7 +17,7 @@ def note(text):
 
 
 note(f"pid {os.getpid()}")
-searching = False
+searching, lines = False, "1"
 for line in sys.stdin:
     command = line.strip()
     note(command)
@@ -29,6 +29,8 @@ for line in sys.stdin:
         say("id name Stockfish Fake", "option name Threads type spin default 1 min 1 max 8")
         say("option name Hash type spin default 16 min 1 max 1024")
         say("option name MultiPV type spin default 1 min 1 max 9", "uciok")
+    elif command.startswith("setoption name MultiPV"):
+        lines = command.split()[-1]
     elif command == "isready":
         say("readyok")
     elif command.startswith("go"):
@@ -43,6 +45,10 @@ for line in sys.stdin:
             say("info depth 3 multipv 1 score cp 900 lowerbound pv a2a4")
             continue
         searching = False
+        if mode == "undecided" and lines == "2":  # looking for two moves can end with another best move
+            say("info depth 3 multipv 1 score cp 400 pv d2d4 d7d5", "info depth 3 multipv 2 score cp 0 pv c2c4 c7c5")
+            say("bestmove d2d4")
+            continue
         say("info depth 3 multipv 1 score cp 33 pv c2c4 c7c5")
         say("info depth 3 multipv 1 score cp -900 upperbound pv a2a4")
         say("bestmove c2c4")

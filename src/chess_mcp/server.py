@@ -14,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 from chess_mcp import answers
 from chess_mcp.answers import Analysis, Board, ComparedMove, Comparison, Difficulty, EngineInfo, IllegalMove
@@ -35,6 +35,14 @@ INSTRUCTIONS = (
     "yourself, and check every line of your own with play_moves before you mention it. Not for games in progress."
 )
 
+
+def _no_yes_or_no(value: Any) -> Any:
+    if isinstance(value, bool):  # Python would read true as 1
+        raise ValueError("a number is needed")
+    return value
+
+
+Number = BeforeValidator(_no_yes_or_no)
 MoveText = Annotated[str, Field(max_length=10)]
 PositionText = Annotated[str, Field(description="A FEN, or startpos", max_length=120)]
 Played = Annotated[
@@ -85,13 +93,15 @@ def create_server(settings: Settings) -> MCPServer:
 
     Depth = Annotated[
         int | None,
+        Number,
         Field(description=f"Search depth. {settings.default_depth} if no limit is given", ge=1, le=settings.max_depth),
     ]
     Time = Annotated[
         int | None,
+        Number,
         Field(description="Search time instead of depth. Not repeatable", ge=1, le=settings.max_time_ms),
     ]
-    Lines = Annotated[int, Field(description="How many of the best lines", ge=1, le=MAX_LINES)]
+    Lines = Annotated[int, Number, Field(description="How many of the best lines", ge=1, le=MAX_LINES)]
     Candidates = Annotated[
         list[MoveText], Field(description="The moves to compare", min_length=1, max_length=MAX_COMPARED)
     ]
@@ -194,12 +204,13 @@ def create_server(settings: Settings) -> MCPServer:
                 raise ToolError(f"The time limit ended the search before depth {HARDNESS_DEPTH}. There is no rating.")
         search, two_best = searches
         settled = settled_at(search.best_moves, chosen)
-        lead = _lead(two_best.lines)
-        if lead is not None and lead < CLEAR_LEAD:
+        best = search.lines[0]["pv"][0]
+        agreed = best == two_best.lines[0]["pv"][0]  # if not, the lead belongs to another move
+        lead = _lead(two_best.lines) if agreed else None
+        if not agreed or (lead is not None and lead < CLEAR_LEAD):
             result, settled = "not rated", None
         else:
             result = "settled" if settled else "not settled"
-        best = search.lines[0]["pv"][0]
         difficulty = Difficulty(
             **fields,
             move=board.san(chosen),

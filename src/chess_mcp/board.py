@@ -34,6 +34,11 @@ def read_position(position: str, moves: list[str]) -> chess.Board:
         board = chess.Board() if position.strip() == "startpos" else chess.Board(position)
     except ValueError as error:
         raise ToolError(f"The position is not a FEN: {error}. Give a full FEN, or startpos.") from error
+    if position.strip() != "startpos" and len(position.split()) < 4:
+        raise ToolError(
+            "The FEN is not complete. After the pieces it must say whose move it is, the castling rights and the "
+            "en passant square, for example `w KQkq -`."
+        )
     if problem := _problem(board):
         raise ToolError(f"The position is not possible: {problem}. Check the FEN.")
     for number, text in enumerate(moves, 1):
@@ -64,6 +69,8 @@ def _problem(board: chess.Board) -> str | None:
 def read_move(board: chess.Board, text: str) -> chess.Move:
     """Read a legal move written as Nf3 or g1f3."""
     text = text.strip()
+    if end := ended(board):  # there can be legal moves left after an automatic draw
+        raise ToolError(f"`{text}` is not legal: the game is over: {end}.")
     if move := _parse(board, text):
         return move
     raise ToolError(f"`{text}` {_why_not(board, text)}.")
@@ -79,16 +86,11 @@ def _parse(board: chess.Board, text: str) -> chess.Move | None:
 
 def _why_not(board: chess.Board, text: str) -> str:
     us, them = name(board.turn), name(not board.turn)
-    if not any(board.legal_moves):
-        return f"is not legal: the game is over: {ended(board)}"
     from_square, piece, targets = _meaning(board, text)
     if piece is None and from_square is None:
         return "is not a chess move. Write moves like Nf3, exd5, O-O, e8=Q or g1f3"
 
-    others = board.copy(stack=False)
-    others.turn = not board.turn
-    others.ep_square = None
-    if _parse(others, text) or (from_square is not None and board.color_at(from_square) == (not board.turn)):
+    if _is_theirs(board, text, from_square, targets):
         return f"is not legal: it is {us}'s move, not {them}'s"
     if piece is None:
         return f"is not legal: there is no piece on {chess.square_name(from_square)}"
@@ -108,13 +110,25 @@ def _why_not(board: chess.Board, text: str) -> str:
 
     kind = chess.piece_name(piece)
     if from_square is None:
-        why = f"no {us.lower()} {kind} can go to {_target(text)}"
+        why = f"no {us.lower()} {kind}{_origin(text)} can go to {_target(text)}"
     else:
         why = f"the {kind} on {chess.square_name(from_square)} cannot go to {text[2:4]}"
     options = sorted(board.san(move) for move in board.legal_moves if board.piece_type_at(move.from_square) == piece)
     return f"is not legal: {why}. " + (
         f"Legal {kind} moves: {', '.join(options)}" if options else f"{us} has no legal {kind} moves"
     )
+
+
+def _is_theirs(board: chess.Board, text: str, from_square: int | None, targets: list[chess.Move]) -> bool:
+    """Whether the move can only be meant for the side that is not to move."""
+    if from_square is not None:
+        return board.color_at(from_square) == (not board.turn)
+    if targets or (text in CASTLING and _may_castle(board, CASTLING[text])):
+        return False
+    others = board.copy(stack=False)
+    others.turn = not board.turn
+    others.ep_square = None
+    return _parse(others, text) is not None
 
 
 def _meaning(board: chess.Board, text: str) -> tuple[int | None, int | None, list[chess.Move]]:
@@ -149,15 +163,27 @@ def _target(text: str) -> str:
     return chess.SAN_REGEX.match(text)[4]
 
 
+def _origin(text: str) -> str:
+    """Say where the piece should come from, as far as the text says."""
+    _, file, rank, *_ = chess.SAN_REGEX.match(text).groups()
+    if file and rank:
+        return f" on {file}{rank}"
+    return f" on the {file}-file" if file else f" on rank {rank}" if rank else ""
+
+
 def _castles(uci: str) -> bool:
     return uci in ("e1g1", "e1c1", "e8g8", "e8c8")
+
+
+def _may_castle(board: chess.Board, kingside: bool) -> bool:
+    has_right = board.has_kingside_castling_rights if kingside else board.has_queenside_castling_rights
+    return has_right(board.turn)
 
 
 def _why_no_castling(board: chess.Board, text: str) -> str:
     us = name(board.turn)
     kingside = CASTLING[text] if text in CASTLING else text[2] == "g"
-    has_right = board.has_kingside_castling_rights if kingside else board.has_queenside_castling_rights
-    if not has_right(board.turn):
+    if not _may_castle(board, kingside):
         return f"{us} cannot castle there: the right to castle there is gone"
     if board.is_check():
         return f"{us} cannot castle there: {us} is in check"

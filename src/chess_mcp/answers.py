@@ -46,6 +46,7 @@ class ComparedMove(Score):
     win_percent_loss: float = Field(
         description="Win chance lost against the best move. In a decided game it can be 0 although the move is worse"
     )
+    loss: str = Field(description="The loss in words, which also covers decided games")
     best_reply: str | None = Field(description="Empty if the game is over, or the search too short to see one")
     best_reply_uci: str | None
     depth: int = Field(description="Depth really reached, 0 if the move ends the game")
@@ -89,6 +90,7 @@ class Difficulty(Position):
         description="Points of win chance between the best move and the next. "
         "Empty if only one move is legal, or if no move is clearly the best one"
     )
+    explanation: str | None = Field(description="What the result means, or empty if the game is over")
     depth: int = Field(description="Depth of the search, 0 without one")
     engine: str | None = Field(description="Engine and version, or empty if none was needed")
 
@@ -152,8 +154,7 @@ def comparison_text(board: chess.Board, comparison: Comparison) -> str:
         text.append("A time limit ended a search, so the depths may differ.")
     for move in comparison.moves:
         reply = f" Best reply: {move.best_reply}." if move.best_reply else ""
-        loss = loss_text(best, move)
-        text.append(f"{move.move}: {move.verdict} ({_numbers(move)}, depth {move.depth}), {loss}.{reply}")
+        text.append(f"{move.move}: {move.verdict} ({_numbers(move)}, depth {move.depth}), {move.loss}.{reply}")
     return "\n".join(text + _claim_text(comparison))
 
 
@@ -198,6 +199,10 @@ def board_fields(board: chess.Board) -> dict:
 def difficulty_text(board: chess.Board, difficulty: Difficulty) -> str:
     if difficulty.game_over:
         return _over_text(board)
+    return "\n".join([difficulty.explanation] + _claim_text(difficulty))
+
+
+def explain(difficulty: Difficulty) -> str:
     move, searched = difficulty.move, f"searched to depth {difficulty.depth}"
     if difficulty.result == "not rated" and difficulty.lead is None:
         text = (
@@ -217,7 +222,7 @@ def difficulty_text(board: chess.Board, difficulty: Difficulty) -> str:
             f"({searched}). "
             "A higher depth means a move that is harder to find. This rates the move, not a player."
         )
-    return "\n".join([text] + _claim_text(difficulty))
+    return text
 
 
 def info_text(info: EngineInfo) -> str:

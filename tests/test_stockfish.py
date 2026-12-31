@@ -240,6 +240,7 @@ def test_a_worse_move_in_a_won_game_is_not_called_as_good(stockfish):
     fen = "4k3/8/8/8/3q4/8/PPPQ1PPP/RNB1KBNR w KQ - 0 1"
     [data] = ask(stockfish, ("compare_moves", {"position": fen, "moves": ["Nf3"], "depth": 12}))
     assert data["moves"][0]["win_percent_loss"] == 0 and data["moves"][0]["centipawn_loss"] > 300
+    assert data["moves"][0]["loss"].endswith("centipawns, too little to change the win chance")
 
 
 def test_the_only_legal_move_is_settled_from_the_start(stockfish):

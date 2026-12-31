@@ -220,9 +220,11 @@ def create_server(settings: Settings) -> MCPServer:
             best_move=board.san(best),
             best_move_uci=best.uci(),
             lead=None if lead is None else round(lead, 1),
+            explanation=None,
             depth=search.depth,
             engine=search.engine,
         )
+        difficulty.explanation = answers.explain(difficulty)
         return _answer(difficulty, answers.difficulty_text(board, difficulty))
 
     async def engine_info() -> Annotated[CallToolResult, EngineInfo]:
@@ -307,12 +309,15 @@ def _compared(board: chess.Board, move: chess.Move, found: dict, best: ComparedM
         losses["win_percent_loss"] = max(0.0, round(best.win_percent - fields["win_percent"], 1))
         known = best.centipawns is not None and fields["centipawns"] is not None
         losses["centipawn_loss"] = max(0, best.centipawns - fields["centipawns"]) if known else None
-    return ComparedMove(
+    compared = ComparedMove(
         **fields,
         **losses,
+        loss="",
         move=san,
         move_uci=move.uci(),
         best_reply=after.san(reply) if reply else None,
         best_reply_uci=reply.uci() if reply else None,
         depth=depth,
     )
+    compared.loss = answers.loss_text(best or compared, compared)
+    return compared

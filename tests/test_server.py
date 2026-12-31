@@ -180,6 +180,14 @@ def test_how_hard_gives_no_rating_if_its_searches_disagree(fake, move):
     data, text = answer(Settings(engine=fake("undecided").path), "how_hard", position=START, move=move)
     assert (data["result"], data["settled_at_depth"], data["lead"]) == ("not rated", None, None)
     assert "two searches ended with different best moves" in text
+    assert data["explanation"] in text  # some programs show a model only the data
+
+
+def test_the_loss_is_also_in_words_in_the_data(settings):
+    data, text = answer(settings, "compare_moves", position=START, moves=["c4"], depth=3)
+    assert [move["loss"] for move in data["moves"]] == ["loses nothing"]
+    assert data["best_move"]["loss"] == "loses nothing"
+    assert "loses nothing" in text
 
 
 def test_engine_info(settings):

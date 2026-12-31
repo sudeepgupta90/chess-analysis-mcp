@@ -4,7 +4,7 @@ from chess_mcp.answers import ComparedMove, loss_text
 
 
 def move(centipawns=None, mate_in=None, win_percent=100.0, centipawn_loss=None, win_percent_loss=0.0):
-    rest = dict(verdict="", move="", move_uci="", best_reply=None, best_reply_uci=None, depth=1)
+    rest = dict(loss="", verdict="", move="", move_uci="", best_reply=None, best_reply_uci=None, depth=1)
     return ComparedMove(
         centipawns=centipawns,
         mate_in=mate_in,

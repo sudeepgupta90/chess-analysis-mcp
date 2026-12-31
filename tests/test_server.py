@@ -1,0 +1,210 @@
+import asyncio
+
+import pytest
+from mcp.client.client import Client
+
+from chess_mcp.server import Settings, create_server
+
+START = "startpos"
+MATED = ["f3", "e5", "g4", "Qh4"]
+
+
+def call(settings, tool, **arguments):
+    async def run():
+        async with Client(create_server(settings)) as client:
+            return await client.call_tool(tool, arguments)
+
+    return asyncio.run(run())
+
+
+def answer(settings, tool, **arguments):
+    result = call(settings, tool, **arguments)
+    assert not result.is_error, result.content[0].text
+    return result.structured_content, result.content[0].text
+
+
+def refusal(settings, tool, **arguments):
+    result = call(settings, tool, **arguments)
+    assert result.is_error
+    return result.content[0].text
+
+
+@pytest.fixture
+def engine(fake):
+    return fake()
+
+
+@pytest.fixture
+def settings(engine):
+    return Settings(engine=engine.path)
+
+
+def test_offers_the_tools_as_read_only_with_schemas_and_without_dangerous_settings(settings):
+    async def run():
+        async with Client(create_server(settings)) as client:
+            return (await client.list_tools()).tools
+
+    tools = {tool.name: tool for tool in asyncio.run(run())}
+    assert set(tools) == {"analyse", "compare_moves", "play_moves", "engine_info"}
+    for tool in tools.values():
+        assert tool.annotations.read_only_hint is True
+        assert tool.annotations.open_world_hint is False
+        assert tool.output_schema["type"] == "object"
+        assert tool.input_schema["additionalProperties"] is False
+        assert all("description" in field for field in tool.input_schema["properties"].values())
+    names = {name for tool in tools.values() for name in tool.input_schema["properties"]}
+    assert names == {"position", "played", "moves", "depth", "time_ms", "lines"}
+
+
+def test_analyse_answers_in_data_and_words(settings):
+    data, text = answer(settings, "analyse", position=START, depth=3)
+    assert data == {
+        "side_to_move": "White",
+        "game_over": None,
+        "draw_claim": None,
+        "lines_requested": 1,
+        "lines": [
+            {
+                "centipawns": 33,
+                "mate_in": None,
+                "win_percent": 53.0,
+                "verdict": "White is better by 0.3 pawns",
+                "moves": ["c4", "c5"],
+                "moves_uci": ["c2c4", "c7c5"],
+                "depth": 3,
+            }
+        ],
+        "depth": 3,
+        "stopped_early": False,
+        "engine": "Stockfish Fake",
+    }
+    assert text == (
+        "White to move. Stockfish Fake, depth 3. Numbers are for White.\n"
+        "1. White is better by 0.3 pawns (+33 centipawns, 53.0% win chance): 1. c4 c5"
+    )
+
+
+def test_depth_is_16_unless_the_user_allows_less(engine):
+    answer(Settings(engine=engine.path), "analyse", position=START)
+    answer(Settings(engine=engine.path, max_depth=12), "analyse", position=START)
+    assert [line for line in engine.commands if line.startswith("go")] == ["go depth 16", "go depth 12"]
+
+
+def test_a_time_limit_says_that_it_ended_the_search(fake):
+    settings = Settings(engine=fake("endless").path)
+    data, text = answer(settings, "analyse", position=START, time_ms=200)
+    assert (data["depth"], data["stopped_early"]) == (2, True)
+    assert "The time limit ended the search." in text
+
+
+def test_the_longest_time_also_ends_a_search_by_depth(fake):
+    settings = Settings(engine=fake("endless").path, max_time_ms=200)
+    data, _ = answer(settings, "analyse", position=START, depth=20)
+    assert (data["depth"], data["stopped_early"]) == (2, True)
+
+
+@pytest.mark.parametrize("tool, extra", [("analyse", {}), ("compare_moves", {"moves": ["e4"]})])
+def test_a_finished_game_needs_no_engine(settings, engine, tool, extra):
+    data, text = answer(settings, tool, position=START, played=MATED, **extra)
+    assert data["game_over"] == "checkmate"
+    assert data["engine"] is None
+    assert text == "The game is over: checkmate, Black has won."
+    data, text = answer(settings, tool, position="7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", **extra)
+    assert data["game_over"] == "stalemate"
+    assert text == "The game is over: draw by stalemate."
+    assert engine.pids == []
+
+
+def test_play_moves_shows_the_board_without_an_engine(settings, engine):
+    moves = ["e2e4", "e5", "Bc4", "Nc6", "Qh5", "Nf6", "Qxf7#"]
+    data, text = answer(settings, "play_moves", position=START, moves=moves)
+    assert data["moves"] == ["e4", "e5", "Bc4", "Nc6", "Qh5", "Nf6", "Qxf7#"]
+    assert data["moves_uci"][-1] == "h5f7"
+    assert data["fen"] == "r1bqkb1r/pppp1Qpp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 4"
+    assert data["side_to_move"] == "Black"
+    assert data["check"] is True
+    assert data["game_over"] == "checkmate"
+    assert data["illegal_move"] is None
+    assert data["white"][:2] == ["Ke1", "Qf7"]
+    assert "The game is over: checkmate, White has won." in text
+    assert "Black: Ke8, Qd8" in text
+    assert engine.pids == []
+
+
+def test_play_moves_stops_before_an_illegal_move(settings):
+    data, text = answer(settings, "play_moves", position=START, moves=["e4", "e5", "Nf6", "d4"])
+    assert data["moves"] == ["e4", "e5"]
+    assert data["illegal_move"]["number"] == 3
+    assert data["illegal_move"]["move"] == "Nf6"
+    assert data["illegal_move"]["reason"] == "`Nf6` is not legal: it is White's move, not Black's."
+    assert text.startswith("Move 3 is not possible: `Nf6` is not legal: it is White's move, not Black's.")
+    assert "position before it" in text
+
+
+def test_play_moves_reports_a_draw_that_can_be_claimed(settings):
+    data, text = answer(settings, "play_moves", position=START, moves=["Nf3", "Nf6", "Ng1", "Ng8"] * 2)
+    assert (data["game_over"], data["draw_claim"]) == (None, "threefold repetition")
+    assert "A draw can be claimed: threefold repetition." in text
+
+
+def test_engine_info(settings):
+    data, text = answer(settings, "engine_info")
+    assert data == {
+        "engine": "Stockfish Fake",
+        "server_version": "1.0.0",
+        "threads": 1,
+        "memory_mb": 64,
+        "default_depth": 16,
+        "max_depth": 25,
+        "max_time_ms": 30000,
+        "max_lines": 5,
+        "repeatable": True,
+    }
+    assert "Stockfish Fake" in text
+    assert str(settings.engine) not in text
+
+
+@pytest.mark.parametrize(
+    "tool, arguments, words",
+    [
+        ("analyse", {"position": START, "depth": 0}, "depth"),
+        ("analyse", {"position": START, "depth": 26}, "depth: Input should be less than or equal to 25"),
+        ("analyse", {"position": START, "depth": 10**30}, "depth"),
+        ("analyse", {"position": START, "depth": "deep"}, "depth"),
+        ("analyse", {"position": START, "time_ms": 30001}, "time_ms"),
+        ("analyse", {"position": START, "time_ms": -1}, "time_ms"),
+        ("analyse", {"position": START, "depth": 5, "time_ms": 100}, "either depth or time_ms"),
+        ("analyse", {"position": START, "lines": 6}, "lines"),
+        ("analyse", {}, "position: Field required"),
+        ("analyse", {"position": "x" * 1_000_000}, "position"),
+        ("analyse", {"position": "8/8/8/8/8/8/8/8 w - - 0 1"}, "no pieces on the board"),
+        ("analyse", {"position": START, "played": ["e4"] * 100_000}, "played"),
+        ("analyse", {"position": START, "played": ["e4", "x" * 100_000]}, "played"),
+        ("analyse", {"position": START, "played": ["e4", "e4"]}, "Move 2 of 2"),
+        ("analyse", {"position": START, "played": "[" * 100_000}, ""),
+        ("analyse", {"position": None}, "position"),
+        ("analyse", {"position": START, "elo": 1300}, "elo is not an option of analyse"),
+        ("analyse", {"position": START, "engine": "/bin/sh"}, "engine is not an option of analyse"),
+        ("analyse", {"position": START, "options": {"Debug Log File": "x"}}, "options is not an option"),
+        ("compare_moves", {"position": START, "moves": []}, "moves"),
+        ("compare_moves", {"position": START, "moves": ["a3", "b3", "c3", "d3", "e3", "f3"]}, "moves"),
+        ("compare_moves", {"position": START, "moves": ["e4", "Nf6"]}, "it is White's move"),
+        ("play_moves", {"position": "nonsense", "moves": []}, "not a FEN"),
+        ("no_such_tool", {}, "Unknown tool"),
+    ],
+)
+def test_bad_input_is_refused_and_never_reaches_the_engine(settings, engine, tool, arguments, words):
+    text = refusal(settings, tool, **arguments)
+    assert words in text
+    assert len(text) < 500
+    assert "Traceback" not in text
+    assert engine.pids == []
+
+
+def test_without_stockfish_the_board_still_works(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert answer(Settings(), "play_moves", position=START, moves=["e4"])
+    assert "chess-mcp --install-stockfish" in refusal(Settings(), "analyse", position=START)

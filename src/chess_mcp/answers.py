@@ -1,0 +1,192 @@
+"""The data that each tool returns, and the same in words."""
+
+import chess
+from pydantic import BaseModel, Field
+
+from chess_mcp.board import draw_claim, ended, name, pieces
+from chess_mcp.engine import Search
+from chess_mcp.scores import describe
+
+
+class Score(BaseModel):
+    centipawns: int | None = Field(
+        description="Hundredths of a pawn, from the view of the side to move. Empty if there is a forced mate"
+    )
+    mate_in: int | None = Field(description="Moves to a forced mate. Negative if the side to move gets mated")
+    win_percent: float = Field(description="Estimated win chance of the side to move, 0 to 100")
+    verdict: str = Field(description="Who is better, in words")
+
+
+class Line(Score):
+    moves: list[str] = Field(description="The line as people write it. It can stop in the middle of an exchange")
+    moves_uci: list[str]
+    depth: int
+
+
+class Position(BaseModel):
+    side_to_move: str
+    game_over: str | None = Field(description="How the game ended, or empty")
+    draw_claim: str | None = Field(description="Why the players may claim a draw now, or empty")
+
+
+class Analysis(Position):
+    lines_requested: int
+    lines: list[Line] = Field(description="Best first")
+    depth: int = Field(description="Depth really reached, 0 without a search")
+    stopped_early: bool = Field(description="Whether the time limit ended the search")
+    engine: str | None = Field(description="Engine and version, or empty if none was needed")
+
+
+class ComparedMove(Score):
+    move: str
+    move_uci: str
+    centipawn_loss: int | None = Field(description="Against the best move. Empty if either leads to a forced mate")
+    win_percent_loss: float = Field(description="Win chance lost against the best move")
+    best_reply: str | None = Field(description="Empty if the game is over, or the search too short to see one")
+    best_reply_uci: str | None
+    depth: int = Field(description="Depth really reached, 0 if the move ends the game")
+
+
+class Comparison(Position):
+    best_move: ComparedMove | None = Field(description="The engine's own choice among all moves")
+    moves: list[ComparedMove] = Field(description="The moves asked about, in the order asked")
+    stopped_early: bool = Field(description="Whether a time limit ended a search")
+    engine: str | None = Field(description="Engine and version, or empty if none was needed")
+
+
+class IllegalMove(BaseModel):
+    number: int = Field(description="Its place in the list, from 1")
+    move: str
+    reason: str
+
+
+class Board(Position):
+    illegal_move: IllegalMove | None = Field(
+        description="The first illegal move, or empty. The rest describes the board before it"
+    )
+    fen: str
+    white: list[str] = Field(description="White's pieces on their squares. Pawns are squares alone")
+    black: list[str]
+    check: bool = Field(description="Whether the side to move is in check")
+    moves: list[str] = Field(description="The moves played")
+    moves_uci: list[str]
+
+
+class EngineInfo(BaseModel):
+    engine: str
+    server_version: str
+    threads: int
+    memory_mb: int
+    default_depth: int
+    max_depth: int
+    max_time_ms: int
+    max_lines: int
+    repeatable: bool = Field(
+        description="Whether the same question by depth gets the same answer, unless the time runs out"
+    )
+
+
+def position_fields(board: chess.Board) -> dict:
+    return {"side_to_move": name(board.turn), "game_over": ended(board), "draw_claim": draw_claim(board)}
+
+
+def both_notations(board: chess.Board, moves: list[chess.Move]) -> dict:
+    board = board.copy(stack=False)
+    return {"moves": [board.san_and_push(move) for move in moves], "moves_uci": [move.uci() for move in moves]}
+
+
+def lines_of(board: chess.Board, search: Search) -> list[Line]:
+    return [
+        Line(
+            **describe(info["score"].relative, board.turn),
+            **both_notations(board, info["pv"]),
+            depth=info["depth"],
+        )
+        for info in search.lines
+    ]
+
+
+def analysis_text(board: chess.Board, analysis: Analysis) -> str:
+    if analysis.game_over:
+        return _over_text(board)
+    us = analysis.side_to_move
+    text = [f"{us} to move. {analysis.engine}, depth {analysis.depth}. Numbers are for {us}."]
+    if analysis.stopped_early:
+        text.append("The time limit ended the search.")
+    for number, line in enumerate(analysis.lines, 1):
+        moves = board.variation_san(chess.Move.from_uci(move) for move in line.moves_uci)
+        text.append(f"{number}. {line.verdict} ({_numbers(line)}): {moves}")
+    return "\n".join(text + _claim_text(analysis))
+
+
+def comparison_text(board: chess.Board, comparison: Comparison) -> str:
+    if comparison.game_over:
+        return _over_text(board)
+    us, best = comparison.side_to_move, comparison.best_move
+    text = [
+        f"{us} to move. {comparison.engine}. Numbers are for {us}.",
+        f"Best move: {best.move}. {best.verdict} ({_numbers(best)}, depth {best.depth}).",
+    ]
+    if comparison.stopped_early:
+        text.append("A time limit ended a search, so the depths may differ.")
+    for move in comparison.moves:
+        loss = f"loses {move.win_percent_loss:.1f} points of win chance" if move.win_percent_loss else "loses nothing"
+        reply = f" Best reply: {move.best_reply}." if move.best_reply else ""
+        text.append(f"{move.move}: {move.verdict} ({_numbers(move)}, depth {move.depth}), {loss}.{reply}")
+    return "\n".join(text + _claim_text(comparison))
+
+
+def board_text(board: chess.Board, answer: Board) -> str:
+    text = []
+    if answer.illegal_move:
+        text.append(f"Move {answer.illegal_move.number} is not possible: {answer.illegal_move.reason}")
+        text.append("This is the position before it:")
+    text += [
+        f"{answer.side_to_move} to move" + (", in check." if answer.check else "."),
+        f"White: {', '.join(answer.white)}",
+        f"Black: {', '.join(answer.black)}",
+        f"FEN: {answer.fen}",
+    ]
+    if answer.game_over:
+        text.append(_over_text(board))
+    return "\n".join(text + _claim_text(answer))
+
+
+def board_fields(board: chess.Board) -> dict:
+    return {
+        "fen": board.fen(),
+        "white": pieces(board, chess.WHITE),
+        "black": pieces(board, chess.BLACK),
+        "check": board.is_check(),
+    }
+
+
+def info_text(info: EngineInfo) -> str:
+    if info.repeatable:
+        again = "gets the same answer every time, unless the time runs out"
+    else:
+        again = "can get another answer, because of the threads"
+    return (
+        f"{info.engine}, with {info.threads} thread(s) and {info.memory_mb} MB of memory. "
+        f"Depth 1 to {info.max_depth}, {info.default_depth} if not given. At most {info.max_time_ms} ms per search "
+        f"and {info.max_lines} lines. The same question by depth {again}."
+    )
+
+
+def _numbers(score: Score) -> str:
+    if score.centipawns is None:
+        return f"{score.win_percent:.1f}% win chance"
+    return f"{score.centipawns:+d} centipawns, {score.win_percent:.1f}% win chance"
+
+
+def _over_text(board: chess.Board) -> str:
+    result = ended(board)
+    if result == "checkmate":
+        return f"The game is over: checkmate, {name(not board.turn)} has won."
+    return f"The game is over: draw by {result}."
+
+
+def _claim_text(position: Position) -> list[str]:
+    if position.draw_claim and not position.game_over:
+        return [f"A draw can be claimed: {position.draw_claim}."]
+    return []
